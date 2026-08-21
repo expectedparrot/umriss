@@ -363,8 +363,8 @@ Every registered command (options and defaults live in `umriss <command> --help`
 | `umriss project show` |  |
 | `umriss project use` |  |
 | `umriss question add` |  |
-| `umriss report` |  |
-| `umriss report-data build` |  |
+| `umriss report` | Write a compatibility technical summary; this is not the final user-facing report. |
+| `umriss report-data build` | Build a hashed evidence bundle, claim boundaries, plot inventory, and agent briefing for research-agent-authored reporting. |
 | `umriss status` |  |
 | `umriss support audit-results` |  |
 | `umriss support augment-uniform` |  |

@@ -693,7 +693,7 @@ class UmrissCliTests(unittest.TestCase):
             comparison = pd.read_csv(root / "derived" / "comparison.csv")
             self.assertEqual(set(comparison["bank"]), {"Test bank"})
             self.assertEqual(main(["report", "--tag", "mini", "--derived", str(root / "derived"), "--out", str(root / "derived" / "mini.md")]), 0)
-            self.assertTrue((root / "derived" / "mini.md").read_text().startswith("# umriss report: mini"))
+            self.assertTrue((root / "derived" / "mini.md").read_text().startswith("# UMRISS technical summary: mini"))
             self.assertEqual(main(["report-data", "build", "--derived", str(root / "derived"), "--out", str(root / "report_data")]), 0)
             manifest = json.loads((root / "report_data" / "manifest.json").read_text())
             self.assertEqual(manifest["facts"]["support_banks"], 1)
@@ -701,6 +701,11 @@ class UmrissCliTests(unittest.TestCase):
             self.assertTrue((root / "report_data" / "method_comparison.csv").exists())
             self.assertTrue((root / "report_data" / "diagnostics_flags.csv").exists())
             self.assertIn("mini", (root / "report_data" / "prose_facts.md").read_text())
+            self.assertTrue((root / "report_data" / "agent_report_brief.md").exists())
+            self.assertFalse(manifest["handoff"]["umriss_output_is_final_report"])
+            self.assertEqual(manifest["handoff"]["owner"], "research_agent")
+            self.assertTrue(manifest["input_inventory"])
+            self.assertTrue(all("sha256" in row for row in manifest["input_inventory"]))
 
     def test_fit_and_predict(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -936,12 +941,24 @@ class UmrissCliTests(unittest.TestCase):
                 next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"],
                 "evaluate",
             )
+            single_target_metadata = mini_metadata()
+            single_target_metadata["truth"] = {"a": [0.7, 0.3]}
+            write_json(metadata_path, single_target_metadata)
+            single_target_state = next_for_artifacts("demo", metadata=metadata_path, **paths)
+            self.assertEqual(single_target_state["stage"], "fit-single-target")
+            self.assertTrue(single_target_state["recommendation"].startswith("umriss fit "))
+            self.assertIn("leave-one-out validation is undefined", single_target_state["note"])
+            write_json(metadata_path, mini_metadata())
             (root / "derived").mkdir()
             (root / "derived" / "demo_generated_support_summary.csv").write_text("holdout,rmse\n")
             self.assertEqual(
                 next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"],
-                "report-or-compare",
+                "build-report-data",
             )
+            report_data = root / "derived" / "demo_report_data"
+            report_data.mkdir()
+            (report_data / "manifest.json").write_text("{}\n")
+            self.assertEqual(next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"], "report-data-ready")
 
     def test_support_export_writes_jobs_ep(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1207,6 +1224,29 @@ class UmrissCliTests(unittest.TestCase):
             embedded = AgentList.git.load(str(embedded_path))
             self.assertIn("“Yes” 80.0%", embedded[0].traits["response_propensities"])
             self.assertEqual(embedded[0].traits["_weight"], 0.75)
+
+    def test_export_edsl_twins_rejects_conflicting_composed_job_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base = root / "base_points.csv"
+            augmentation = root / "augmentation_points.csv"
+            weights = root / "weights.csv"
+            pd.DataFrame([{"support_id": 1, "job_id": "shared", "persona": "You prefer Sprite."}]).to_csv(base, index=False)
+            pd.DataFrame([{"support_id": 2, "job_id": "shared", "persona": "You prefer Coke."}]).to_csv(augmentation, index=False)
+            pd.DataFrame([{"support_id": 1, "job_id": "shared", "weight": 1.0}]).to_csv(weights, index=False)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = main(
+                    [
+                        "twins", "export-edsl", "--points", str(base),
+                        "--points", str(augmentation), "--weights", str(weights),
+                        "--persona-trait", "persona", "--path", str(root / "agents.ep"),
+                    ]
+                )
+            self.assertEqual(code, 1)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["errors"][0]["code"], "conflicting_points")
+            self.assertEqual(payload["errors"][0]["context"]["job_ids"], ["shared"])
 
     def test_probabilistic_plot_accepts_simulation_intervals(self) -> None:
         with tempfile.TemporaryDirectory() as d:

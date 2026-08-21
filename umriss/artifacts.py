@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -354,6 +355,11 @@ def _write_empty_csv(path: Path, columns: list[str]) -> None:
     pd.DataFrame(columns=columns).to_csv(path, index=False)
 
 
+def _artifact_record(path: Path) -> dict[str, Any]:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"path": str(path), "bytes": path.stat().st_size, "sha256": digest}
+
+
 def build_report_data(derived_dir: Path, out_dir: Path) -> dict[str, Any]:
     """Build a zwill-style report-data bundle from already-derived umriss artifacts."""
     if not derived_dir.exists():
@@ -372,6 +378,10 @@ def build_report_data(derived_dir: Path, out_dir: Path) -> dict[str, Any]:
     support_points_path = out_dir / "support_points.csv"
     prose_facts_json_path = out_dir / "prose_facts.json"
     prose_facts_md_path = out_dir / "prose_facts.md"
+    briefing_path = out_dir / "agent_report_brief.md"
+    claim_boundaries_path = out_dir / "claim_boundaries.json"
+    warnings_path = out_dir / "warnings.json"
+    plot_inventory_path = out_dir / "plot_inventory.json"
     manifest_path = out_dir / "manifest.json"
 
     if summary_tables:
@@ -462,8 +472,64 @@ def build_report_data(derived_dir: Path, out_dir: Path) -> dict[str, Any]:
             md_lines.append(f"| {row['tag']} | {row['method']} | {row['mean_rmse']:.6f} |")
     prose_facts_md_path.write_text("\n".join(md_lines) + "\n")
 
+    claim_boundaries = [
+        "UMRISS constructs a calibrated synthetic population from declared aggregate constraints; it does not reconstruct the people who produced those aggregates.",
+        "Validation metrics describe fit to the supplied targets or held-out targets, not real-world predictive validity unless an external benchmark explicitly establishes it.",
+        "Downstream simulated outcomes are model-generated evidence and must not be presented as observed human behavior.",
+        "Narrative interpretation, recommendations, and user-facing conclusions belong to the research agent and must remain traceable to this bundle.",
+    ]
+    warnings = [
+        "This bundle is evidence for a report, not a finished report.",
+        "Do not infer causal relationships from calibration or simulated downstream associations.",
+    ]
+    claim_boundaries_path.write_text(json.dumps(claim_boundaries, indent=2) + "\n")
+    warnings_path.write_text(json.dumps(warnings, indent=2) + "\n")
+
+    plot_paths = sorted(
+        path
+        for suffix in ("*.svg", "*.png", "*.pdf")
+        for path in derived_dir.rglob(suffix)
+        if path.is_file() and out_dir not in path.parents
+    )
+    plot_inventory = [_artifact_record(path) for path in plot_paths]
+    plot_inventory_path.write_text(json.dumps(plot_inventory, indent=2, sort_keys=True) + "\n")
+
+    briefing_lines = [
+        "# UMRISS evidence handoff for report authoring",
+        "",
+        "> This is an agent briefing, not the final report.",
+        "",
+        "Use the checked facts, tables, diagnostics, and plots in this directory to author the final user-facing report. Follow the research-agent report-authoring workflow for narrative structure, EP branding, interpretation, limitations, and delivery.",
+        "",
+        "## Required claim boundaries",
+        "",
+        *[f"- {boundary}" for boundary in claim_boundaries],
+        "",
+        "## Evidence inventory",
+        "",
+        "- `prose_facts.json`: machine-readable computed facts",
+        "- `method_comparison.csv`: all evaluated methods and metrics",
+        "- `support_bank_summary.csv`: generated-support performance",
+        "- `holdout_detail.csv`: item-level or holdout-level results",
+        "- `diagnostics_flags.csv`: calibration and support diagnostics",
+        "- `support_points.csv`: support-point audit data",
+        "- `plot_inventory.json`: available figures with hashes",
+        "- `manifest.json`: complete source/output provenance",
+        "",
+        "Every quantitative statement in the final report should be traceable to one of these artifacts. Clearly label aggregate targets as observed or synthetic according to their source metadata.",
+    ]
+    briefing_path.write_text("\n".join(briefing_lines) + "\n")
+
+    input_paths = [
+        path
+        for tables in (summary_tables, detail_tables, diagnostic_tables, point_tables)
+        for _, path, _ in tables
+    ]
+    input_inventory = [_artifact_record(path) for path in sorted(set(input_paths))]
+
     manifest = {
         "kind": "umriss_report_data",
+        "purpose": "auditable evidence handoff for a research-agent-authored final report",
         "derived_dir": str(derived_dir),
         "out_dir": str(out_dir),
         "inputs": {
@@ -480,9 +546,23 @@ def build_report_data(derived_dir: Path, out_dir: Path) -> dict[str, Any]:
             "support_points": str(support_points_path),
             "prose_facts_json": str(prose_facts_json_path),
             "prose_facts_md": str(prose_facts_md_path),
+            "agent_report_brief": str(briefing_path),
+            "claim_boundaries": str(claim_boundaries_path),
+            "warnings": str(warnings_path),
+            "plot_inventory": str(plot_inventory_path),
             "manifest": str(manifest_path),
         },
         "facts": facts,
+        "claim_boundaries": claim_boundaries,
+        "warnings": warnings,
+        "input_inventory": input_inventory,
+        "plot_inventory": plot_inventory,
+        "handoff": {
+            "owner": "research_agent",
+            "action": "author_final_report",
+            "brief": str(briefing_path),
+            "umriss_output_is_final_report": False,
+        },
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return {"manifest_path": str(manifest_path), "outputs": manifest["outputs"], "facts": facts}
@@ -520,7 +600,12 @@ def write_report(tag: str, derived_dir: Path, out_path: Path) -> dict[str, Any]:
     if not summary_path.exists():
         raise UmrissError("not_found", f"Summary file does not exist: {summary_path}.")
     summary = pd.read_csv(summary_path).sort_values("mean_rmse")
-    lines = [f"# umriss report: {tag}", ""]
+    lines = [f"# UMRISS technical summary: {tag}", ""]
+    lines.extend([
+        "> This compatibility summary is not the final user-facing report.",
+        "> Build a report-data bundle and have the research agent author the narrative report.",
+        "",
+    ])
     lines.append("## Method Summary")
     lines.append("")
     lines.append("| method | mean_rmse | median_rmse | max_rmse | items |")
@@ -557,7 +642,8 @@ GUIDES = {
             "Register results: `umriss support register-results --results <tag>.results.ep --prompts <tag>_prompts.jsonl --tag <tag> --out <raw_dir>`.",
             "If registration is incomplete, audit preserved attempts with `umriss support audit-results` and export only the missing job IDs.",
             "Parse or evaluate: `umriss support parse ...` or `umriss validate marginals ...`.",
-            "Compare/report: `umriss compare ...` and `umriss report ...`.",
+            "Compare methods with `umriss compare ...`, then build the auditable evidence handoff with `umriss report-data build ...`.",
+            "The research agent, not UMRISS, authors, brands, validates, and presents the final narrative report.",
         ],
     },
     "designs": {
@@ -667,6 +753,7 @@ def next_for_artifacts(
     prior_predictions = bank_dir / f"{tag}_prior_predictions.csv"
     summary = derived_dir / f"{tag}_generated_support_summary.csv"
     report = derived_dir / f"{tag}_report.md"
+    report_data = derived_dir / f"{tag}_report_data" / "manifest.json"
 
     artifacts = {
         "metadata": str(metadata) if metadata else None,
@@ -679,6 +766,8 @@ def next_for_artifacts(
         "probabilities": str(probabilities),
         "prior_predictions": str(prior_predictions),
         "summary": str(summary),
+        "report": str(report),
+        "report_data": str(report_data),
     }
     exists = {key: (Path(value).exists() if value else False) for key, value in artifacts.items()}
 
@@ -731,8 +820,31 @@ def next_for_artifacts(
             f"umriss validate marginals --support {probabilities} "
             f"--metadata {metadata or '<metadata.json>'} --tag {tag} --out {derived_dir}"
         )
+        if metadata and metadata.exists():
+            metadata_payload = json.loads(metadata.read_text())
+            truth = metadata_payload.get("truth")
+            if isinstance(truth, dict) and len(truth) < 2:
+                command = (
+                    f"umriss fit --support {probabilities} --metadata {metadata} "
+                    f"--tag {tag} --out {derived_dir}"
+                )
+                return {
+                    "stage": "fit-single-target",
+                    "recommendation": command,
+                    "note": "Only one truth marginal is available, so leave-one-out validation is undefined. Fit all declared targets and compare downstream results with an external benchmark.",
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
         return {"stage": "evaluate", "recommendation": command, "artifacts": artifacts, "exists": exists}
     if summary.exists():
-        command = f"umriss report --tag {tag} --derived {derived_dir} --out {report}"
-        return {"stage": "report-or-compare", "recommendation": command, "artifacts": artifacts, "exists": exists}
+        if report_data.exists():
+            return {
+                "stage": "report-data-ready",
+                "recommendation": None,
+                "note": "UMRISS analysis is complete. The research agent should now use the report-data briefing and evidence bundle to author, validate, brand, and present the final report.",
+                "artifacts": artifacts,
+                "exists": exists,
+            }
+        command = f"umriss report-data build --derived {derived_dir} --out {report_data.parent}"
+        return {"stage": "build-report-data", "recommendation": command, "artifacts": artifacts, "exists": exists}
     return {"stage": "complete", "recommendation": None, "artifacts": artifacts, "exists": exists}

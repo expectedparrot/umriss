@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from pandas.errors import MergeError
 
 from .errors import UmrissError
 from .jsonlio import write_json
@@ -29,15 +30,47 @@ def export_edsl_agents(
             "invalid_input",
             "--persona-trait must be a visible Python-style trait name, such as `gender_attitudes`.",
         )
-    points = pd.concat([pd.read_csv(path) for path in point_paths], ignore_index=True)
     required_points = {"job_id", "persona"}
-    if not required_points.issubset(points.columns):
-        raise UmrissError(
-            "invalid_input",
-            f"Point files must contain: {', '.join(sorted(required_points))}.",
-        )
-    points = points.drop_duplicates("job_id", keep="last")
+    point_frames: list[pd.DataFrame] = []
+    for path in point_paths:
+        frame = pd.read_csv(path)
+        missing_columns = sorted(required_points.difference(frame.columns))
+        if missing_columns:
+            raise UmrissError(
+                "invalid_input",
+                f"Point file is missing columns: {', '.join(missing_columns)}.",
+                context={"points_file": str(path)},
+            )
+        frame = frame.copy()
+        frame["job_id"] = frame["job_id"].astype("string").fillna("").str.strip()
+        if frame["job_id"].eq("").any():
+            raise UmrissError(
+                "invalid_input",
+                "Point files cannot contain blank job IDs.",
+                context={"points_file": str(path)},
+            )
+        frame["_umriss_points_source"] = str(path)
+        point_frames.append(frame)
+    points = pd.concat(point_frames, ignore_index=True)
     points["persona"] = points["persona"].fillna("").astype(str).str.strip()
+    duplicate_rows = points[points["job_id"].duplicated(keep=False)]
+    conflicting_job_ids = [
+        str(job_id)
+        for job_id, group in duplicate_rows.groupby("job_id", sort=False)
+        if group["persona"].nunique(dropna=False) > 1
+    ]
+    if conflicting_job_ids:
+        conflicting = duplicate_rows[duplicate_rows["job_id"].isin(conflicting_job_ids)]
+        raise UmrissError(
+            "conflicting_points",
+            "Composed point files contain duplicate job IDs with different personas.",
+            hint="Use globally unique job IDs across base and augmentation banks, or pass a canonical merged points file.",
+            context={
+                "job_ids": conflicting_job_ids[:20],
+                "source_files": sorted(conflicting["_umriss_points_source"].unique().tolist()),
+            },
+        )
+    points = points.drop_duplicates("job_id", keep="first")
     weights = pd.read_csv(weights_path)
     required_weights = {"support_id", "weight"}
     if not required_weights.issubset(weights.columns):
@@ -47,6 +80,10 @@ def export_edsl_agents(
             "invalid_input",
             "Weights must contain job_id so personas remain identifiable after support banks are merged.",
         )
+    weights = weights.copy()
+    weights["job_id"] = weights["job_id"].astype("string").fillna("").str.strip()
+    if weights["job_id"].eq("").any():
+        raise UmrissError("invalid_input", "Weights cannot contain blank job IDs.")
     available_holdouts: list[str] = []
     if "holdout" in weights.columns:
         available_holdouts = [str(value) for value in weights["holdout"].dropna().unique()]
@@ -71,7 +108,20 @@ def export_edsl_agents(
         selected_holdout = None
     if weights["support_id"].duplicated().any():
         raise UmrissError("invalid_input", "Selected weights contain duplicate support IDs.")
-    merged = weights.merge(points[["job_id", "persona"]], on="job_id", how="left", validate="one_to_one")
+    try:
+        merged = weights.merge(
+            points[["job_id", "persona"]],
+            on="job_id",
+            how="left",
+            validate="one_to_one",
+        )
+    except (MergeError, ValueError) as exc:
+        raise UmrissError(
+            "invalid_input",
+            "Weights and point files cannot be joined one-to-one by job_id.",
+            hint="Ensure selected weights and composed point files each contain one row per job_id.",
+            context={"exception_type": type(exc).__name__},
+        ) from exc
     missing = merged["persona"].isna() | merged["persona"].eq("")
     if missing.any():
         raise UmrissError(
@@ -93,30 +143,45 @@ def export_edsl_agents(
             from edsl import Agent, AgentList
     except ImportError as exc:
         raise UmrissError("edsl_unavailable", "EDSL is required to export an AgentList.") from exc
-    agents = AgentList(
-        [
-            Agent(
-                name=f"umriss_{row.support_id}",
-                traits={
-                    persona_trait: row.persona,
-                    "_weight": float(row.weight),
-                    "_umriss_support_id": str(row.support_id),
-                    "_umriss_job_id": str(row.job_id),
-                },
-            )
-            for row in merged.itertuples()
-        ]
-    )
+    try:
+        agents = AgentList(
+            [
+                Agent(
+                    name=f"umriss_{row.support_id}",
+                    traits={
+                        persona_trait: row.persona,
+                        "_weight": float(row.weight),
+                        "_umriss_support_id": str(row.support_id),
+                        "_umriss_job_id": str(row.job_id),
+                    },
+                )
+                for row in merged.itertuples()
+            ]
+        )
+    except ValueError as exc:
+        raise UmrissError(
+            "edsl_export_failed",
+            "EDSL rejected one or more generated agents.",
+            hint="Inspect support IDs, agent names, personas, and weights in the export sidecar inputs.",
+            context={"exception_type": type(exc).__name__, "detail": str(exc)[:500]},
+        ) from exc
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if not hasattr(agents, "git") or not hasattr(AgentList, "git"):
         raise UmrissError(
             "edsl_outdated",
             "This EDSL installation does not support git-backed AgentList packages.",
         )
-    with redirect_stdout(StringIO()):
-        saved = agents.git.save(str(output_path), message="Export weighted umriss digital twins")
-        agents_path = Path(saved["path"])
-        loaded = AgentList.git.load(str(agents_path))
+    try:
+        with redirect_stdout(StringIO()):
+            saved = agents.git.save(str(output_path), message="Export weighted umriss digital twins")
+            agents_path = Path(saved["path"])
+            loaded = AgentList.git.load(str(agents_path))
+    except ValueError as exc:
+        raise UmrissError(
+            "edsl_export_failed",
+            "EDSL could not save or reload the generated AgentList package.",
+            context={"exception_type": type(exc).__name__, "detail": str(exc)[:500]},
+        ) from exc
     if len(loaded) != len(agents):
         raise UmrissError("invalid_output", "Exported AgentList failed round-trip verification.")
 

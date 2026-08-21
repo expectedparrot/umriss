@@ -1382,13 +1382,27 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     data = write_report(args.tag, Path(args.derived), Path(args.out))
     return envelope(
         "umriss report", "ok", data,
-        next_steps=["umriss report-data build --tag <tag> --out <report_data_dir>"],
+        warnings=[{
+            "code": "technical_summary_only",
+            "message": "`umriss report` writes a compatibility technical summary, not a final user-facing report.",
+        }],
+        next_steps=[
+            f"umriss report-data build --derived {args.derived} "
+            f"--out {Path(args.derived) / (args.tag + '_report_data')}"
+        ],
     )
 
 
 def cmd_report_data_build(args: argparse.Namespace) -> dict[str, Any]:
     data = build_report_data(Path(args.derived), Path(args.out))
-    return envelope("umriss report-data build", "ok", data)
+    return envelope(
+        "umriss report-data build",
+        "ok",
+        data,
+        next_steps=[
+            "Research agent: read agent_report_brief.md, author the branded narrative report from this evidence bundle, validate it, and present the final HTML."
+        ],
+    )
 
 
 def cmd_plot_validation(args: argparse.Namespace) -> dict[str, Any]:

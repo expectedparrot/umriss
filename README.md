@@ -140,7 +140,7 @@ recovered respondents.
 | `umriss twins` | Export weighted EDSL agents and evaluate downstream surveys |
 | `umriss prior` | Elicit and strictly parse multi-model marginal or joint priors |
 | `umriss targets` | Audit, merge, and fit observed or model-synthetic moments |
-| `umriss plot` and `umriss report` | Produce figures and inspectable run reports |
+| `umriss plot` and `umriss report-data build` | Produce figures and an auditable evidence bundle for a research-agent-authored final report |
 | `umriss guide` and `umriss next` | Explain the lifecycle and return the next state-aware action |
 
 Use `<command> --help` for exact arguments, choices, and defaults. Do not rely
