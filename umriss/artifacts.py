@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import yaml
 
 from .calibration import load_support_matrix
 from .errors import UmrissError
@@ -711,16 +712,23 @@ def next_for_artifacts(
     metadata: Path | None = None,
     design: Path | None = None,
     prompt_dir: Path = Path("data/computed_objects/support_prompts"),
-    raw_dir: Path = Path("data/computed_objects/support_raw_responses"),
+    raw_dir: Path | None = None,
     bank_dir: Path = Path("data/computed_objects/support_banks"),
     derived_dir: Path = Path("data/derived"),
 ) -> dict[str, Any]:
+    explicit_raw_dir = raw_dir is not None
+    raw_dir = raw_dir or prompt_dir
     prompts = prompt_dir / f"{tag}_prompts.jsonl"
     jobs = prompt_dir / f"{tag}.jobs.ep"
     results = prompt_dir / f"{tag}.results.ep"
     manifest_path = prompt_dir / f"{tag}_manifest.json"
+    repair_lineage_path = prompt_dir / f"{tag}_repair_lineage.json"
+    repair_lineage: dict[str, Any] | None = None
     workflow = "support"
     register_command: str | None = None
+    repair_design: Path | None = None
+    repair_plan: Path | None = None
+    repair_base_support: Path | None = None
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
         if manifest.get("tag") != tag:
@@ -729,13 +737,37 @@ def next_for_artifacts(
                 f"Run manifest tag `{manifest.get('tag')}` does not match requested tag `{tag}`.",
                 context={"manifest": str(manifest_path)},
             )
-        prompts = Path(manifest["prompts"])
-        jobs = Path(manifest["jobs"])
-        results = Path(manifest["results"])
+        def resolve_manifest_path(value: str) -> Path:
+            path = Path(value)
+            if path.is_absolute() or path.exists():
+                return path
+            candidates = [manifest_path.parent / path, manifest_path.parent / path.name]
+            return next((candidate for candidate in candidates if candidate.exists()), candidates[-1])
+
+        prompts = resolve_manifest_path(manifest["prompts"])
+        jobs = resolve_manifest_path(manifest["jobs"])
+        results = resolve_manifest_path(manifest["results"])
         workflow = str(manifest.get("workflow") or "support")
         register_command = manifest.get("register_command")
-        if manifest.get("registration_out"):
+        if manifest.get("registration_out") and not explicit_raw_dir:
             raw_dir = Path(manifest["registration_out"])
+        adaptive_designs = []
+        for candidate in prompt_dir.glob("*_resolved_design.yaml"):
+            try:
+                resolved = yaml.safe_load(candidate.read_text()) or {}
+            except (OSError, yaml.YAMLError):
+                continue
+            if resolved.get("type") == "adaptive_uniform_augmentation":
+                adaptive_designs.append(candidate)
+        if len(adaptive_designs) == 1:
+            repair_design = adaptive_designs[0]
+            resolved = yaml.safe_load(repair_design.read_text()) or {}
+            if resolved.get("base_support"):
+                repair_base_support = Path(resolved["base_support"])
+            prefix = repair_design.name.removesuffix("_resolved_design.yaml")
+            candidate_plan = repair_design.with_name(f"{prefix}_support_plan.csv")
+            if candidate_plan.exists():
+                repair_plan = candidate_plan
     else:
         prior_candidates = [
             prompt_dir / f"{tag}_joint_prior_prompts.jsonl",
@@ -748,12 +780,40 @@ def next_for_artifacts(
         elif extension_candidate.exists():
             prompts = extension_candidate
             workflow = "extension"
+    if repair_lineage_path.exists():
+        repair_lineage = json.loads(repair_lineage_path.read_text())
+        if repair_lineage.get("tag") != tag:
+            raise UmrissError(
+                "manifest_mismatch",
+                f"Repair lineage tag `{repair_lineage.get('tag')}` does not match `{tag}`.",
+            )
+        lineage_artifacts = repair_lineage.get("artifacts", {})
+        repair_design = Path(lineage_artifacts["resolved_design"])
+        repair_plan = Path(lineage_artifacts["support_plan"])
+        repair_base_support = Path(repair_lineage["parent"]["support"])
+        prompts = Path(lineage_artifacts["prompts"])
+        jobs = Path(lineage_artifacts["jobs"])
+        results = Path(lineage_artifacts["results"])
     raw = raw_dir / f"{tag}_raw.csv"
     probabilities = bank_dir / f"{tag}_probabilities.csv"
     prior_predictions = bank_dir / f"{tag}_prior_predictions.csv"
     summary = derived_dir / f"{tag}_generated_support_summary.csv"
     report = derived_dir / f"{tag}_report.md"
     report_data = derived_dir / f"{tag}_report_data" / "manifest.json"
+    uniformity = bank_dir / f"{tag}_support_uniformity.csv"
+    repair_validated = bank_dir / f"{tag}_validated_probabilities.csv"
+    repair_retries = bank_dir / f"{tag}_retry_job_ids.csv"
+    repair_merged = bank_dir / f"{tag}_merged_probabilities.csv"
+    repair_assessment = derived_dir / f"{tag}_repair_assessment.json"
+    if repair_lineage:
+        lineage_artifacts = repair_lineage["artifacts"]
+        raw = Path(lineage_artifacts["raw"])
+        probabilities = Path(lineage_artifacts["parsed_probabilities"])
+        repair_validated = Path(lineage_artifacts["validated_probabilities"])
+        repair_retries = Path(lineage_artifacts["retry_job_ids"])
+        repair_merged = Path(lineage_artifacts["merged_probabilities"])
+        uniformity = Path(lineage_artifacts["uniformity"])
+        repair_assessment = Path(lineage_artifacts["assessment"])
 
     artifacts = {
         "metadata": str(metadata) if metadata else None,
@@ -766,8 +826,16 @@ def next_for_artifacts(
         "probabilities": str(probabilities),
         "prior_predictions": str(prior_predictions),
         "summary": str(summary),
+        "uniformity": str(uniformity),
         "report": str(report),
         "report_data": str(report_data),
+        "repair_design": str(repair_design) if repair_design else None,
+        "repair_plan": str(repair_plan) if repair_plan else None,
+        "repair_validated": str(repair_validated) if repair_design else None,
+        "repair_retries": str(repair_retries) if repair_design else None,
+        "repair_merged": str(repair_merged) if repair_base_support else None,
+        "repair_assessment": str(repair_assessment) if repair_base_support else None,
+        "repair_lineage": str(repair_lineage_path) if repair_lineage else None,
     }
     exists = {key: (Path(value).exists() if value else False) for key, value in artifacts.items()}
 
@@ -810,12 +878,105 @@ def next_for_artifacts(
         )
         return {"stage": "parse-extension", "recommendation": command, "artifacts": artifacts, "exists": exists}
     if raw.exists() and not probabilities.exists():
+        legacy_flag = ""
+        try:
+            from .parsing import extract_json
+
+            raw_frame = _read_table(raw)
+            response_column = "answer.resp" if "answer.resp" in raw_frame.columns else "response"
+            for value in raw_frame.get(response_column, []):
+                parsed = extract_json(str(value))
+                if parsed and isinstance(parsed.get("probabilities"), dict):
+                    if parsed.get("persona_details") is None:
+                        legacy_flag = " --allow-legacy-persona"
+                    break
+        except Exception:
+            legacy_flag = ""
         command = (
             f"umriss support parse --raw {raw} --metadata {metadata or '<metadata.json>'} "
-            f"--tag {tag} --out {bank_dir}"
+            f"--tag {tag} --out {bank_dir}{legacy_flag}"
         )
         return {"stage": "parse-results", "recommendation": command, "artifacts": artifacts, "exists": exists}
     if probabilities.exists() and not summary.exists():
+        if repair_design and repair_plan:
+            if not repair_validated.exists():
+                command = (
+                    f"umriss support validate-repair --support {probabilities} --plan {repair_plan} "
+                    f"--design {repair_design} --metadata {metadata or '<metadata.json>'} "
+                    f"--tag {tag} --out {bank_dir}"
+                )
+                return {
+                    "stage": "validate-repair",
+                    "recommendation": command,
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
+            if repair_retries.exists() and not pd.read_csv(repair_retries).empty:
+                retry_tag = f"{tag}_retry"
+                command = (
+                    f"umriss support export --prompts {prompts} --job-ids {repair_retries} "
+                    f"--path {bank_dir / (retry_tag + '.jobs.ep')} --tag {retry_tag} "
+                    f"--registration-out {bank_dir}"
+                )
+                return {
+                    "stage": "retry-repair",
+                    "recommendation": command,
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
+            if repair_base_support and not repair_merged.exists():
+                command = (
+                    f"umriss support merge --base {repair_base_support} --additions {repair_validated} "
+                    f"--tag {tag}_merged --out {bank_dir}"
+                )
+                return {
+                    "stage": "merge-repair",
+                    "recommendation": command,
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
+            probabilities = repair_merged if repair_base_support else repair_validated
+            artifacts["probabilities"] = str(probabilities)
+            exists["probabilities"] = True
+        if not uniformity.exists():
+            command = (
+                f"umriss support uniformity --support {probabilities} "
+                f"--metadata {metadata or '<metadata.json>'} --tag {tag} --out {uniformity}"
+            )
+            return {"stage": "check-support", "recommendation": command, "artifacts": artifacts, "exists": exists}
+        uniformity_frame = pd.read_csv(uniformity)
+        pass_column = "preflight_passes" if "preflight_passes" in uniformity_frame.columns else "passes"
+        if pass_column in uniformity_frame.columns and not uniformity_frame[pass_column].astype(bool).all():
+            progress_path = bank_dir / f"{tag}_repair_progress.json"
+            if progress_path.exists():
+                progress = json.loads(progress_path.read_text())
+                if progress.get("decision") == "continue":
+                    command = (
+                        f"umriss support augment-uniform --support {probabilities} "
+                        f"--metadata {metadata or '<metadata.json>'} --tag {tag}_uniform "
+                        f"--n-add {progress['recommended_n_add']} --progress {progress_path} "
+                        f"--out {bank_dir / (tag + '_uniform_augmentation')}"
+                    )
+                else:
+                    return {
+                        "stage": "repair-stopped",
+                        "recommendation": None,
+                        "note": f"Repair progress decision is {progress.get('decision')}.",
+                        "artifacts": artifacts,
+                        "exists": exists,
+                    }
+            else:
+                command = (
+                    f"umriss support repair-progress --uniformity {uniformity} "
+                    f"--out {progress_path}"
+                )
+            return {
+                "stage": "repair-support",
+                "recommendation": command,
+                "note": "The support preflight failed; assess repair progress before another augmentation round, or explicitly validate with --allow-nonuniform-support.",
+                "artifacts": artifacts,
+                "exists": exists,
+            }
         command = (
             f"umriss validate marginals --support {probabilities} "
             f"--metadata {metadata or '<metadata.json>'} --tag {tag} --out {derived_dir}"
@@ -837,6 +998,38 @@ def next_for_artifacts(
                 }
         return {"stage": "evaluate", "recommendation": command, "artifacts": artifacts, "exists": exists}
     if summary.exists():
+        if repair_base_support and repair_merged.exists():
+            if not repair_assessment.exists():
+                command = (
+                    f"umriss support repair-assess --base {repair_base_support} "
+                    f"--candidate {repair_merged} --metadata {metadata or '<metadata.json>'} "
+                    f"--tag {tag} --out {derived_dir}"
+                )
+                return {
+                    "stage": "assess-repair",
+                    "recommendation": command,
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
+            assessment = json.loads(repair_assessment.read_text())
+            if assessment.get("decision") != "accept":
+                return {
+                    "stage": "repair-not-accepted",
+                    "recommendation": None,
+                    "note": (
+                        f"Repair decision is {assessment.get('decision')}: "
+                        f"{assessment.get('classification')}. Preserve the candidate as experimental."
+                    ),
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
+            if repair_lineage and not repair_lineage.get("finalized_at"):
+                return {
+                    "stage": "finalize-repair-lineage",
+                    "recommendation": f"umriss support repair-lineage --path {repair_lineage_path}",
+                    "artifacts": artifacts,
+                    "exists": exists,
+                }
         if report_data.exists():
             return {
                 "stage": "report-data-ready",

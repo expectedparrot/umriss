@@ -406,7 +406,10 @@ def audit_result_attempts(
     merged_path = out_dir / f"{tag}_merged_raw.csv"
     coverage_path = out_dir / f"{tag}_retry_coverage.csv"
     missing_path = out_dir / f"{tag}_missing_job_ids.csv"
-    manifest_path = out_dir / f"{tag}_retry_manifest.json"
+    # Keep the audit manifest distinct from the run manifest created by the
+    # recommended retry tag (`{tag}_retry`). Otherwise export would target the
+    # same filename and fail with an output conflict.
+    manifest_path = out_dir / f"{tag}_audit_manifest.json"
     provenance = build_provenance(
         "umriss support audit-results",
         inputs={
@@ -479,6 +482,5 @@ def audit_result_attempts(
         },
         "data": data,
     }
-    registration_path = out_dir / f"{tag}_retry_manifest.json"
-    registration_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return data
