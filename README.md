@@ -56,6 +56,107 @@ a real five-item Pew Research Center example from aggregate targets through
 support construction, uniformity diagnostics, leave-one-out validation,
 weighting, EDSL `AgentList` export, and downstream probabilistic surveys.
 
+## How it works
+
+The inputs are survey questions, their answer options, and aggregate response
+shares for a population. A **marginal** is the distribution of answers to one
+question: for example, the fraction choosing each level of agreement. Umriss
+uses these tables to estimate how much weight to assign to each member of a
+synthetic population.
+
+```mermaid
+flowchart LR
+    Q[Questions and support design] --> P[Synthetic profiles and probabilities]
+    P --> D[Coverage and fidelity checks]
+    D --> F[Fit population weights]
+    T[Aggregate targets] --> F
+    F --> V[Held-out marginal validation]
+    F --> S[Weighted agents and downstream surveys]
+    V --> R[Evidence bundle and final report]
+    S --> R
+```
+
+### Build a bank of possible response profiles
+
+A declared support design specifies which response tendencies to explore.
+Depending on the design, these can be contrasting positions, combinations of
+answers, or complete response blueprints. Each generated profile is a
+**support point**: a possible member of the synthetic population, with a persona
+narrative and a probability vector for every survey item.
+
+The language model supplies these narratives and probabilities. Population
+target shares stay out of individual generation prompts. This separates the
+construction of possible profiles from the later estimation of how common
+each profile should be. Target-informed repair can influence the allocation
+of additional blueprints; that intervention is recorded explicitly.
+
+Umriss writes prompts and EDSL Jobs packages. EDSL executes the model calls
+externally, and umriss registers and strictly parses the returned Results.
+Missing calls remain visible and can be retried by stable job ID. Invalid
+probability vectors are rejected instead of silently repaired.
+
+### Check whether the bank can represent a population
+
+Before fitting weights, umriss measures the bank's equal-weight marginals,
+duplicates, and coverage of joint response patterns. The uniformity check
+asks whether the bank broadly covers the answer space before calibration;
+it does not assume that the real population answers uniformly.
+
+Blueprint fidelity checks compare the measured probabilities with the
+intended responses. When coverage is inadequate, repair commands prepare
+additional profiles, record progress across rounds, and can recommend stopping
+when improvement stalls. Repair assessments compare the original and candidate
+banks on both coverage and held-out prediction. Adding profiles alone does
+not establish that a repair helped.
+
+### Fit weights to the aggregate targets
+
+For each answer option, the predicted population share is a weighted average
+of the profiles' response probabilities:
+
+```text
+predicted share = sum(profile weight × profile probability of that answer)
+```
+
+Weights are nonnegative and sum to one. For illustration, two profiles with
+“Yes” probabilities of 0.8 and 0.2, assigned weights of 0.75 and 0.25, imply a
+“Yes” share of 0.65. With many questions, the same set of weights must account
+for all the fitted marginals together.
+
+The standard marginal fitter balances squared error against an entropy penalty
+for moving away from base weights, which default to equal weights. This
+regularization discourages concentrating the population on a few profiles.
+Diagnostics report fit error, optimizer convergence, the largest weight, and
+effective support—the equivalent number of equally weighted profiles.
+
+Some targets cannot be reproduced by any mixture of the available profiles.
+Feasibility diagnostics make that limitation explicit. The system also supports
+declared marginal and joint constraints, with observed targets and
+model-synthetic targets retaining distinct provenance.
+
+### Test predictions and reuse the population
+
+Leave-one-out validation withholds one question's aggregate distribution,
+fits weights to the remaining questions, and predicts the omitted marginal.
+The profiles still contain probabilities for the omitted question; its target
+shares are excluded from that fit. Repeating this procedure tests whether
+relationships encoded in the bank help predict unused aggregate information.
+With only one target marginal, use an all-target fit and an external benchmark
+instead. Any design selection based on validation results must also be reported.
+
+The fitted profiles can be exported as an EDSL `AgentList` for additional
+surveys. Their weights must be applied when aggregating results; exporting a
+weight trait does not make EDSL automatically sample agents by weight. In a
+probabilistic survey, the model returns an answer distribution and code resolves
+a sampled answer. Weighted distributions and weighted realized answers can then
+be inspected separately.
+
+Finally, `report-data build` gathers computed facts, diagnostics, plot
+inventories, source hashes, and claim boundaries into an evidence bundle. A
+research agent uses that bundle to write the final narrative report. Matching
+published marginals does not identify the original respondents or a unique
+joint distribution, and downstream simulations remain model-generated evidence.
+
 ## Install
 
 Until EDSL's probabilistic-response contract is merged into its main branch,
