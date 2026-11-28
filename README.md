@@ -1,6 +1,6 @@
 # umriss
 
-Planning a study with Umriss? Read the [workflow guide](GUIDE.md) before drafting the plan. It is available before installation.
+Run `umriss guide` for the workflow. Use `umriss next --tag TAG --metadata METADATA.json` to get the next step for a specific battery.
 
 ## Copy and paste into a coding agent
 
