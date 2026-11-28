@@ -1,5 +1,7 @@
 # umriss
 
+Run `umriss guide` for the workflow. Use `umriss next --tag TAG --metadata METADATA.json` to get the next step for a specific battery.
+
 ## Copy and paste into a coding agent
 
 ```text
