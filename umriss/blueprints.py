@@ -20,6 +20,7 @@ def validate_blueprint_fidelity(
     minimum_match_fraction: float = 0.8,
     minimum_intended_probability: float = 0.35,
     minimum_intended_cell_probability: float | None = None,
+    minimum_intended_probability_by_item: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     if not 0 <= minimum_match_fraction <= 1:
         raise UmrissError("invalid_input", "minimum_match_fraction must be between 0 and 1.")
@@ -61,13 +62,10 @@ def validate_blueprint_fidelity(
 
     cell_rows: list[dict[str, Any]] = []
     row_rows: list[dict[str, Any]] = []
-    accepted_keys: set[tuple[int, str]] = set()
-    grouped = {
-        (int(support_id), str(job_id)): group
-        for (support_id, job_id), group in support.groupby(["support_id", "job_id"], sort=False)
-    }
+    accepted_job_ids: set[str] = set()
+    grouped = {str(job_id): group for job_id, group in support.groupby("job_id", sort=False)}
     for key, pattern in patterns.items():
-        group = grouped.get(key)
+        group = grouped.get(key[1])
         if group is None:
             row_rows.append(
                 {
@@ -83,6 +81,12 @@ def validate_blueprint_fidelity(
                 }
             )
             continue
+        measured_support_ids = group["support_id"].astype(int).unique()
+        if len(measured_support_ids) != 1:
+            raise UmrissError(
+                "support_invalid",
+                f"Job {key[1]} maps to multiple measured support IDs.",
+            )
         matched = 0
         intended_values: list[float] = []
         problems: list[str] = []
@@ -98,6 +102,13 @@ def validate_blueprint_fidelity(
             intended_index = labels.index(intended_label)
             probabilities = item_group["probability"].astype(float).to_numpy()
             intended_probability = float(probabilities[intended_index])
+            required_probability = (
+                minimum_intended_probability_by_item.get(item)
+                if minimum_intended_probability_by_item
+                else minimum_intended_cell_probability
+            )
+            if required_probability is not None and intended_probability < required_probability:
+                problems.append(f"target_probability_below_minimum:{item}")
             argmax_index = int(probabilities.argmax())
             argmax_match = argmax_index == intended_index
             matched += int(argmax_match)
@@ -112,6 +123,11 @@ def validate_blueprint_fidelity(
                     "measured_argmax_index": argmax_index,
                     "measured_argmax_label": labels[argmax_index],
                     "intended_probability": intended_probability,
+                    "required_intended_probability": required_probability,
+                    "intended_probability_passes": (
+                        required_probability is None
+                        or intended_probability >= required_probability
+                    ),
                     "argmax_match": argmax_match,
                 }
             )
@@ -127,9 +143,17 @@ def validate_blueprint_fidelity(
                 minimum_intended_cell_probability is None
                 or minimum_probability >= minimum_intended_cell_probability
             )
+            and (
+                not minimum_intended_probability_by_item
+                or all(
+                    row["intended_probability_passes"]
+                    for row in cell_rows
+                    if (row["support_id"], row["job_id"]) == key
+                )
+            )
         )
         if accepted:
-            accepted_keys.add(key)
+            accepted_job_ids.add(key[1])
         row_rows.append(
             {
                 "support_id": key[0],
@@ -152,9 +176,7 @@ def validate_blueprint_fidelity(
     pd.DataFrame(cell_rows).to_csv(cells_path, index=False)
     row_frame = pd.DataFrame(row_rows)
     row_frame.to_csv(rows_path, index=False)
-    accepted = support[
-        support.apply(lambda row: (int(row["support_id"]), str(row["job_id"])) in accepted_keys, axis=1)
-    ].copy()
+    accepted = support[support["job_id"].astype(str).isin(accepted_job_ids)].copy()
     accepted.to_csv(accepted_path, index=False)
     rejected_jobs = row_frame.loc[~row_frame["accepted"], ["job_id"]].drop_duplicates()
     rejected_jobs.to_csv(retry_path, index=False)
@@ -169,6 +191,7 @@ def validate_blueprint_fidelity(
         "minimum_match_fraction": minimum_match_fraction,
         "minimum_intended_probability": minimum_intended_probability,
         "minimum_intended_cell_probability": minimum_intended_cell_probability,
+        "minimum_intended_probability_by_item": minimum_intended_probability_by_item,
         "cell_diagnostics_path": str(cells_path),
         "fidelity_path": str(rows_path),
         "validated_probabilities_path": str(accepted_path),

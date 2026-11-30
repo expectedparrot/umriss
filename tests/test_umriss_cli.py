@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import yaml
 
 from umriss.artifacts import next_for_artifacts
 from umriss.cli import build_parser, main
@@ -627,6 +628,8 @@ class UmrissCliTests(unittest.TestCase):
                         "6",
                         "--tolerance",
                         "0.01",
+                        "--target-probability",
+                        "0.85",
                         "--out",
                         str(root / "balance"),
                     ]
@@ -636,6 +639,9 @@ class UmrissCliTests(unittest.TestCase):
             prompts = [json.loads(line) for line in (root / "balance" / "mini_balance_prompts.jsonl").read_text().splitlines()]
             self.assertEqual(len(prompts), 6)
             self.assertTrue(all(set(row["pattern"]) == {"a", "b"} for row in prompts))
+            self.assertTrue(all("assign at least 0.85 probability" in row["prompt"] for row in prompts))
+            resolved = yaml.safe_load((root / "balance" / "mini_balance_resolved_design.yaml").read_text())
+            self.assertEqual(resolved["probabilities"]["requested_target_probability"], 0.85)
             self.assertEqual(
                 main(
                     [
@@ -693,7 +699,7 @@ class UmrissCliTests(unittest.TestCase):
             comparison = pd.read_csv(root / "derived" / "comparison.csv")
             self.assertEqual(set(comparison["bank"]), {"Test bank"})
             self.assertEqual(main(["report", "--tag", "mini", "--derived", str(root / "derived"), "--out", str(root / "derived" / "mini.md")]), 0)
-            self.assertTrue((root / "derived" / "mini.md").read_text().startswith("# umriss report: mini"))
+            self.assertTrue((root / "derived" / "mini.md").read_text().startswith("# UMRISS technical summary: mini"))
             self.assertEqual(main(["report-data", "build", "--derived", str(root / "derived"), "--out", str(root / "report_data")]), 0)
             manifest = json.loads((root / "report_data" / "manifest.json").read_text())
             self.assertEqual(manifest["facts"]["support_banks"], 1)
@@ -701,6 +707,149 @@ class UmrissCliTests(unittest.TestCase):
             self.assertTrue((root / "report_data" / "method_comparison.csv").exists())
             self.assertTrue((root / "report_data" / "diagnostics_flags.csv").exists())
             self.assertIn("mini", (root / "report_data" / "prose_facts.md").read_text())
+            self.assertTrue((root / "report_data" / "agent_report_brief.md").exists())
+            self.assertFalse(manifest["handoff"]["umriss_output_is_final_report"])
+            self.assertEqual(manifest["handoff"]["owner"], "research_agent")
+            self.assertTrue(manifest["input_inventory"])
+            self.assertTrue(all("sha256" in row for row in manifest["input_inventory"]))
+
+    def test_repair_progress_recommends_batch_and_stops_after_stalling(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+
+            def write_round(name: str, marginal: list[float], deviation: float, n: int) -> Path:
+                path = root / name
+                pd.DataFrame(
+                    {
+                        "item": ["a"],
+                        "n_support": [n],
+                        "equal_weight_marginal": [json.dumps(marginal)],
+                        "max_absolute_deviation": [deviation],
+                        "passes": [False],
+                    }
+                ).to_csv(path, index=False)
+                return path
+
+            first = write_round("round0.csv", [0.7, 0.3], 0.2, 20)
+            output = root / "progress.json"
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = main(
+                    [
+                        "support", "repair-progress", "--uniformity", str(first),
+                        "--minimum-batch", "4", "--maximum-batch", "64", "--out", str(output),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "needs_augmentation")
+            self.assertEqual(payload["data"]["decision"], "continue")
+            self.assertEqual(payload["data"]["recommended_n_add"], 9)
+            self.assertIn("--n-add 9", payload["next_steps"][0])
+            self.assertTrue(output.with_suffix(".csv").exists())
+
+            second = write_round("round1.csv", [0.618, 0.382], 0.118, 40)
+            third = write_round("round2.csv", [0.617, 0.383], 0.117, 60)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = main(
+                    [
+                        "support", "repair-progress",
+                        "--uniformity", str(write_round("stall0.csv", [0.62, 0.38], 0.12, 20)),
+                        "--uniformity", str(second), "--uniformity", str(third),
+                        "--minimum-improvement", "0.005", "--patience", "2", "--out", str(output),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "stalled")
+            self.assertEqual(payload["data"]["decision"], "stop_stalled")
+            self.assertEqual(payload["data"]["recommended_n_add"], 0)
+
+    def test_repair_validation_joins_stable_job_id_when_parser_renumbers_support(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, mini_metadata())
+            plan = root / "plan.csv"
+            pd.DataFrame(
+                {
+                    "support_id": [205],
+                    "job_id": ["repair_205"],
+                    "pattern": [json.dumps({"a": "Yes", "b": "No"})],
+                }
+            ).to_csv(plan, index=False)
+            support = root / "support.csv"
+            pd.DataFrame(
+                [
+                    {"support_id": 1, "job_id": "repair_205", "item": "a", "option_index": 0, "option_label": "Yes", "probability": 0.85},
+                    {"support_id": 1, "job_id": "repair_205", "item": "a", "option_index": 1, "option_label": "No", "probability": 0.15},
+                    {"support_id": 1, "job_id": "repair_205", "item": "b", "option_index": 0, "option_label": "Yes", "probability": 0.1},
+                    {"support_id": 1, "job_id": "repair_205", "item": "b", "option_index": 1, "option_label": "No", "probability": 0.9},
+                ]
+            ).to_csv(support, index=False)
+            design = root / "design.yaml"
+            design.write_text(
+                yaml.safe_dump(
+                    {
+                        "type": "adaptive_uniform_augmentation",
+                        "probabilities": {"effective_target_probability_by_item": {"a": 0.8, "b": 0.8}},
+                    }
+                )
+            )
+            self.assertEqual(
+                main(
+                    [
+                        "support", "validate-repair", "--support", str(support), "--plan", str(plan),
+                        "--design", str(design), "--metadata", str(metadata_path), "--tag", "repair", "--out", str(root),
+                    ]
+                ),
+                0,
+            )
+            validated = pd.read_csv(root / "repair_validated_probabilities.csv")
+            self.assertEqual(validated["support_id"].unique().tolist(), [1])
+
+    def test_repair_assessment_accepts_non_degrading_preflight_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, mini_metadata())
+            rows = []
+            vectors = {
+                1: {"a": [0.9, 0.1], "b": [0.1, 0.9]},
+                2: {"a": [0.1, 0.9], "b": [0.9, 0.1]},
+            }
+            for support_id, items in vectors.items():
+                for item, probabilities in items.items():
+                    for option_index, probability in enumerate(probabilities):
+                        rows.append(
+                            {
+                                "support_id": support_id,
+                                "job_id": f"j{support_id}",
+                                "item": item,
+                                "option_index": option_index,
+                                "option_code": option_index + 1,
+                                "option_label": ["Yes", "No"][option_index],
+                                "probability": probability,
+                            }
+                        )
+            support = root / "support.csv"
+            pd.DataFrame(rows).to_csv(support, index=False)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = main(
+                    [
+                        "support", "repair-assess", "--base", str(support),
+                        "--candidate", str(support), "--metadata", str(metadata_path),
+                        "--tag", "repair", "--out", str(root),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["data"]["decision"], "accept")
+            self.assertTrue(payload["data"]["candidate_preflight_passes"])
+            self.assertAlmostEqual(payload["data"]["mean_rmse_change"], 0.0)
+            self.assertTrue((root / "repair_repair_assessment.csv").exists())
 
     def test_fit_and_predict(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -934,14 +1083,236 @@ class UmrissCliTests(unittest.TestCase):
             (root / "bank" / "demo_probabilities.csv").write_text("job_id,item,option_index,probability\n")
             self.assertEqual(
                 next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"],
-                "evaluate",
+                "check-support",
             )
+            pd.DataFrame({"passes": [True]}).to_csv(root / "bank" / "demo_support_uniformity.csv", index=False)
+            self.assertEqual(next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"], "evaluate")
+            single_target_metadata = mini_metadata()
+            single_target_metadata["truth"] = {"a": [0.7, 0.3]}
+            write_json(metadata_path, single_target_metadata)
+            single_target_state = next_for_artifacts("demo", metadata=metadata_path, **paths)
+            self.assertEqual(single_target_state["stage"], "fit-single-target")
+            self.assertTrue(single_target_state["recommendation"].startswith("umriss fit "))
+            self.assertIn("leave-one-out validation is undefined", single_target_state["note"])
+            write_json(metadata_path, mini_metadata())
             (root / "derived").mkdir()
             (root / "derived" / "demo_generated_support_summary.csv").write_text("holdout,rmse\n")
             self.assertEqual(
                 next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"],
-                "report-or-compare",
+                "build-report-data",
             )
+            report_data = root / "derived" / "demo_report_data"
+            report_data.mkdir()
+            (report_data / "manifest.json").write_text("{}\n")
+            self.assertEqual(next_for_artifacts("demo", metadata=metadata_path, **paths)["stage"], "report-data-ready")
+
+    def test_next_detects_legacy_raw_and_failed_uniformity(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, mini_metadata())
+            prompts = root / "prompts"
+            raw = root / "registered"
+            bank = root / "bank"
+            prompts.mkdir()
+            raw.mkdir()
+            bank.mkdir()
+            (prompts / "demo_prompts.jsonl").write_text("{}\n")
+            (prompts / "demo.jobs.ep").mkdir()
+            write_json(
+                prompts / "demo_manifest.json",
+                {
+                    "tag": "demo",
+                    "prompts": str(prompts / "demo_prompts.jsonl"),
+                    "jobs": str(prompts / "demo.jobs.ep"),
+                    "results": str(prompts / "demo.results.ep"),
+                    "registration_out": str(prompts),
+                },
+            )
+            pd.DataFrame(
+                {
+                    "scenario.job_id": ["demo_001"],
+                    "answer.resp": [json.dumps({"persona": "You prefer balance.", "probabilities": {"q1": [0.5, 0.5], "q2": [0.5, 0.5]}})],
+                }
+            ).to_csv(raw / "demo_raw.csv", index=False)
+            state = next_for_artifacts(
+                "demo", metadata=metadata_path, prompt_dir=prompts, raw_dir=raw,
+                bank_dir=bank, derived_dir=root / "derived",
+            )
+            self.assertEqual(state["stage"], "parse-results")
+            self.assertIn("--allow-legacy-persona", state["recommendation"])
+
+            (bank / "demo_probabilities.csv").write_text("support_id,item,option_index,probability\n")
+            pd.DataFrame({"passes": [False]}).to_csv(bank / "demo_support_uniformity.csv", index=False)
+            state = next_for_artifacts(
+                "demo", metadata=metadata_path, prompt_dir=prompts, raw_dir=raw,
+                bank_dir=bank, derived_dir=root / "derived",
+            )
+            self.assertEqual(state["stage"], "repair-support")
+            self.assertIn("support repair-progress", state["recommendation"])
+            self.assertIn("--allow-nonuniform-support", state["note"])
+
+    def test_next_requires_repair_fidelity_before_uniformity(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, mini_metadata())
+            (root / "repair_prompts.jsonl").write_text("{}\n")
+            (root / "repair.jobs.ep").mkdir()
+            (root / "repair.results.ep").mkdir()
+            (root / "repair_raw.csv").write_text("scenario.job_id,answer.resp\n")
+            (root / "repair_probabilities.csv").write_text(
+                "support_id,job_id,item,option_index,option_code,option_label,probability\n"
+            )
+            write_json(
+                root / "repair_manifest.json",
+                {
+                    "tag": "repair",
+                    "prompts": str(root / "repair_prompts.jsonl"),
+                    "jobs": str(root / "repair.jobs.ep"),
+                    "results": str(root / "repair.results.ep"),
+                },
+            )
+            (root / "augmentation_resolved_design.yaml").write_text(
+                yaml.safe_dump(
+                    {
+                        "type": "adaptive_uniform_augmentation",
+                        "base_support": str(root / "base_probabilities.csv"),
+                        "probabilities": {
+                            "effective_target_probability_by_item": {"a": 0.8, "b": 0.8}
+                        },
+                    }
+                )
+            )
+            (root / "augmentation_support_plan.csv").write_text("support_id,job_id,pattern\n")
+            (root / "base_probabilities.csv").write_text(
+                "support_id,job_id,item,option_index,option_code,option_label,probability\n"
+            )
+            state = next_for_artifacts(
+                "repair", metadata=metadata_path, prompt_dir=root,
+                raw_dir=root, bank_dir=root, derived_dir=root,
+            )
+            self.assertEqual(state["stage"], "validate-repair")
+            self.assertIn("support validate-repair", state["recommendation"])
+
+            (root / "repair_validated_probabilities.csv").write_text(
+                "support_id,job_id,item,option_index,option_code,option_label,probability\n"
+            )
+            pd.DataFrame({"job_id": ["repair_002"]}).to_csv(root / "repair_retry_job_ids.csv", index=False)
+            state = next_for_artifacts(
+                "repair", metadata=metadata_path, prompt_dir=root,
+                raw_dir=root, bank_dir=root, derived_dir=root,
+            )
+            self.assertEqual(state["stage"], "retry-repair")
+            self.assertIn("--job-ids", state["recommendation"])
+
+            pd.DataFrame({"job_id": []}).to_csv(root / "repair_retry_job_ids.csv", index=False)
+            state = next_for_artifacts(
+                "repair", metadata=metadata_path, prompt_dir=root,
+                raw_dir=root, bank_dir=root, derived_dir=root,
+            )
+            self.assertEqual(state["stage"], "merge-repair")
+            self.assertIn("support merge", state["recommendation"])
+
+            (root / "repair_merged_probabilities.csv").write_text(
+                "support_id,job_id,item,option_index,option_code,option_label,probability\n"
+            )
+            state = next_for_artifacts(
+                "repair", metadata=metadata_path, prompt_dir=root,
+                raw_dir=root, bank_dir=root, derived_dir=root,
+            )
+            self.assertEqual(state["stage"], "check-support")
+            self.assertIn("repair_merged_probabilities.csv", state["recommendation"])
+
+            pd.DataFrame({"passes": [True]}).to_csv(root / "repair_support_uniformity.csv", index=False)
+            pd.DataFrame(
+                {"method": ["generated support mixture"], "mean_rmse": [0.1]}
+            ).to_csv(root / "repair_generated_support_summary.csv", index=False)
+            state = next_for_artifacts(
+                "repair", metadata=metadata_path, prompt_dir=root,
+                raw_dir=root, bank_dir=root, derived_dir=root,
+            )
+            self.assertEqual(state["stage"], "assess-repair")
+            self.assertIn("support repair-assess", state["recommendation"])
+
+    def test_repair_lineage_drives_model_free_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, mini_metadata())
+            base = root / "base.csv"
+            rows = []
+            for support_id in [1, 2]:
+                for item in ["a", "b"]:
+                    for option_index, probability in enumerate([0.9, 0.1]):
+                        rows.append(
+                            {
+                                "support_id": support_id,
+                                "job_id": f"base_{support_id}",
+                                "item": item,
+                                "option_index": option_index,
+                                "option_code": option_index + 1,
+                                "option_label": ["Yes", "No"][option_index],
+                                "probability": probability,
+                            }
+                        )
+            pd.DataFrame(rows).to_csv(base, index=False)
+            progress = root / "progress.json"
+            write_json(progress, {"decision": "continue", "recommended_n_add": 2})
+            self.assertEqual(
+                main(
+                    [
+                        "support", "augment-uniform", "--support", str(base),
+                        "--metadata", str(metadata_path), "--tag", "repair", "--n-add", "2",
+                        "--progress", str(progress), "--out", str(root),
+                    ]
+                ),
+                0,
+            )
+            lineage_path = root / "repair_repair_lineage.json"
+            lineage = json.loads(lineage_path.read_text())
+            self.assertEqual(lineage["parent"]["support"], str(base))
+            self.assertEqual(lineage["parent"]["progress_decision"], str(progress))
+
+            def state() -> dict:
+                return next_for_artifacts(
+                    "repair", metadata=metadata_path, prompt_dir=root,
+                    raw_dir=root, bank_dir=root, derived_dir=root,
+                )
+
+            self.assertEqual(state()["stage"], "export-jobs")
+            (root / "repair.jobs.ep").mkdir()
+            self.assertEqual(state()["stage"], "run-externally")
+            (root / "repair.results.ep").mkdir()
+            self.assertEqual(state()["stage"], "register-results")
+            (root / "repair_raw.csv").write_text("scenario.job_id,answer.resp\n")
+            self.assertEqual(state()["stage"], "parse-results")
+            (root / "repair_probabilities.csv").write_text(base.read_text())
+            self.assertEqual(state()["stage"], "validate-repair")
+            (root / "repair_validated_probabilities.csv").write_text(base.read_text())
+            pd.DataFrame({"job_id": []}).to_csv(root / "repair_retry_job_ids.csv", index=False)
+            self.assertEqual(state()["stage"], "merge-repair")
+            (root / "repair_merged_probabilities.csv").write_text(base.read_text())
+            self.assertEqual(state()["stage"], "check-support")
+            pd.DataFrame({"passes": [True]}).to_csv(root / "repair_support_uniformity.csv", index=False)
+            self.assertEqual(state()["stage"], "evaluate")
+            pd.DataFrame(
+                {"method": ["generated support mixture"], "mean_rmse": [0.1]}
+            ).to_csv(root / "repair_generated_support_summary.csv", index=False)
+            self.assertEqual(state()["stage"], "assess-repair")
+            write_json(
+                root / "repair_repair_assessment.json",
+                {"decision": "accept", "classification": "dominates_base"},
+            )
+            self.assertEqual(state()["stage"], "finalize-repair-lineage")
+            self.assertEqual(main(["support", "repair-lineage", "--path", str(lineage_path)]), 0)
+            refreshed = json.loads(lineage_path.read_text())
+            self.assertEqual(refreshed["state"], "complete")
+            self.assertEqual(refreshed["assessment"]["decision"], "accept")
+            (root / "repair_report.md").write_text("# report\n")
+            (root / "repair_report_data").mkdir()
+            write_json(root / "repair_report_data" / "manifest.json", {})
+            self.assertEqual(state()["stage"], "report-data-ready")
 
     def test_support_export_writes_jobs_ep(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1063,6 +1434,8 @@ class UmrissCliTests(unittest.TestCase):
             ]
             with patch("umriss.parsing.load_results_ep_to_pandas", side_effect=frames):
                 data = audit_result_attempts(attempts, prompts, "demo", root / "audit")
+                self.assertEqual(Path(data["manifest_path"]).name, "demo_audit_manifest.json")
+                self.assertNotEqual(Path(data["manifest_path"]).name, "demo_retry_manifest.json")
             self.assertFalse(data["complete"])
             self.assertEqual(data["missing_jobs"], 1)
             self.assertEqual(
@@ -1075,6 +1448,73 @@ class UmrissCliTests(unittest.TestCase):
                 merged["_umriss_source_results"].tolist(),
                 [str(attempts[0]), str(attempts[1])],
             )
+
+    def test_validate_repair_enforces_resolved_target_probability(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            metadata = mini_metadata()
+            metadata_path = root / "metadata.json"
+            write_json(metadata_path, metadata)
+            plan = pd.DataFrame(
+                [
+                    {"support_id": 1, "job_id": "repair_001", "pattern": json.dumps({"a": "Yes", "b": "No"})},
+                    {"support_id": 2, "job_id": "repair_002", "pattern": json.dumps({"a": "No", "b": "Yes"})},
+                ]
+            )
+            plan_path = root / "repair_support_plan.csv"
+            plan.to_csv(plan_path, index=False)
+            rows = []
+            for support_id, job_id, intended, strength in [
+                (1, "repair_001", {"a": 0, "b": 1}, 0.9),
+                (2, "repair_002", {"a": 1, "b": 0}, 0.7),
+            ]:
+                for item in ("a", "b"):
+                    probabilities = [1 - strength, 1 - strength]
+                    probabilities[intended[item]] = strength
+                    for option_index, probability in enumerate(probabilities):
+                        rows.append(
+                            {
+                                "support_id": support_id,
+                                "job_id": job_id,
+                                "item": item,
+                                "option_index": option_index,
+                                "option_code": option_index + 1,
+                                "option_label": metadata["option_labels"][option_index],
+                                "probability": probability,
+                            }
+                        )
+            support_path = root / "repair_probabilities.csv"
+            pd.DataFrame(rows).to_csv(support_path, index=False)
+            design_path = root / "repair_resolved_design.yaml"
+            design_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "schema_version": 1,
+                        "type": "adaptive_uniform_augmentation",
+                        "probabilities": {
+                            "effective_target_probability_by_item": {"a": 0.8, "b": 0.8}
+                        },
+                    }
+                )
+            )
+            self.assertEqual(
+                main(
+                    [
+                        "support", "validate-repair", "--support", str(support_path),
+                        "--plan", str(plan_path), "--design", str(design_path),
+                        "--metadata", str(metadata_path), "--tag", "repair",
+                        "--out", str(root / "validated"),
+                    ]
+                ),
+                0,
+            )
+            fidelity = pd.read_csv(root / "validated" / "repair_blueprint_fidelity.csv")
+            self.assertEqual(fidelity["accepted"].tolist(), [True, False])
+            self.assertIn("target_probability_below_minimum:a", fidelity.loc[1, "problems"])
+            retries = pd.read_csv(root / "validated" / "repair_retry_job_ids.csv")
+            self.assertEqual(retries["job_id"].tolist(), ["repair_002"])
+            cells = pd.read_csv(root / "validated" / "repair_blueprint_cell_diagnostics.csv")
+            self.assertEqual(set(cells["required_intended_probability"]), {0.8})
 
     def test_registration_rejects_incomplete_results(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1207,6 +1647,29 @@ class UmrissCliTests(unittest.TestCase):
             embedded = AgentList.git.load(str(embedded_path))
             self.assertIn("“Yes” 80.0%", embedded[0].traits["response_propensities"])
             self.assertEqual(embedded[0].traits["_weight"], 0.75)
+
+    def test_export_edsl_twins_rejects_conflicting_composed_job_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base = root / "base_points.csv"
+            augmentation = root / "augmentation_points.csv"
+            weights = root / "weights.csv"
+            pd.DataFrame([{"support_id": 1, "job_id": "shared", "persona": "You prefer Sprite."}]).to_csv(base, index=False)
+            pd.DataFrame([{"support_id": 2, "job_id": "shared", "persona": "You prefer Coke."}]).to_csv(augmentation, index=False)
+            pd.DataFrame([{"support_id": 1, "job_id": "shared", "weight": 1.0}]).to_csv(weights, index=False)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = main(
+                    [
+                        "twins", "export-edsl", "--points", str(base),
+                        "--points", str(augmentation), "--weights", str(weights),
+                        "--persona-trait", "persona", "--path", str(root / "agents.ep"),
+                    ]
+                )
+            self.assertEqual(code, 1)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["errors"][0]["code"], "conflicting_points")
+            self.assertEqual(payload["errors"][0]["context"]["job_ids"], ["shared"])
 
     def test_probabilistic_plot_accepts_simulation_intervals(self) -> None:
         with tempfile.TemporaryDirectory() as d:

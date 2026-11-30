@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import __version__
 from .artifacts import (
     battery_designed_recipe,
@@ -18,13 +20,18 @@ from .artifacts import (
     predict_from_weights,
     write_report,
 )
-from .balancing import build_uniform_augmentation, merge_support_banks, write_uniformity
+from .balancing import (
+    analyze_repair_progress,
+    build_uniform_augmentation,
+    merge_support_banks,
+    write_uniformity,
+)
 from .baselines import build_baseline_prompts, parse_baseline_results
 from .blueprints import validate_blueprint_fidelity
 from .calibration import fit_weights, load_support_matrix, write_fit_outputs
 from .ep_commands import export_support_jobs
 from .errors import UmrissError
-from .evaluation import run_marginal_validation
+from .evaluation import assess_support_repair, run_marginal_validation
 from .extensions import build_item_extension_prompts, parse_item_extension
 from .jsonlio import read_json, write_json
 from .metadata import (
@@ -42,6 +49,7 @@ from .parsing import audit_result_attempts, parse_support, register_results
 from .plotting import plot_validation
 from .priors import build_joint_prior_prompts, consensus_targets, parse_model_priors
 from .provenance import build_provenance, guard_manifest, path_sha256
+from .repair_lineage import create_repair_lineage, refresh_repair_lineage
 from .state import (
     ROOT,
     active_project_id,
@@ -1102,7 +1110,7 @@ def cmd_support_uniformity(args: argparse.Namespace) -> dict[str, Any]:
         ]
     else:
         next_steps = [
-            f"umriss support augment-uniform --support {args.support} --metadata {args.metadata} --tag <tag> --n-add <n> --out <dir>",
+            f"umriss support repair-progress --uniformity {args.out} --out <repair_progress.json>",
         ]
     return envelope("umriss support uniformity", status, data, next_steps=next_steps)
 
@@ -1132,6 +1140,44 @@ def cmd_support_validate_blueprints(args: argparse.Namespace) -> dict[str, Any]:
     return envelope("umriss support validate-blueprints", status, data, next_steps=next_steps)
 
 
+def cmd_support_validate_repair(args: argparse.Namespace) -> dict[str, Any]:
+    design = yaml.safe_load(Path(args.design).read_text())
+    if design.get("type") != "adaptive_uniform_augmentation":
+        raise UmrissError(
+            "design_invalid",
+            "Repair validation requires an adaptive_uniform_augmentation resolved design.",
+        )
+    thresholds = design.get("probabilities", {}).get("effective_target_probability_by_item")
+    if not isinstance(thresholds, dict) or not thresholds:
+        raise UmrissError(
+            "design_invalid",
+            "Resolved repair design lacks effective_target_probability_by_item.",
+        )
+    data = validate_blueprint_fidelity(
+        Path(args.support),
+        Path(args.plan),
+        read_json(Path(args.metadata)),
+        args.tag,
+        Path(args.out),
+        minimum_match_fraction=1.0,
+        minimum_intended_probability=0.0,
+        minimum_intended_probability_by_item={str(k): float(v) for k, v in thresholds.items()},
+    )
+    status = "ok" if data["passes"] else "needs_retry"
+    next_steps = []
+    if data["rejected_support_points"]:
+        next_steps.append(
+            f"umriss support export --prompts <prompts.jsonl> --job-ids {data['retry_job_ids_path']} "
+            f"--path <retry.jobs.ep> --tag {args.tag}_retry --registration-out {args.out}"
+        )
+    else:
+        next_steps.append(
+            f"umriss support uniformity --support {data['validated_probabilities_path']} "
+            f"--metadata {args.metadata} --tag {args.tag} --out {Path(args.out) / (args.tag + '_support_uniformity.csv')}"
+        )
+    return envelope("umriss support validate-repair", status, data, next_steps=next_steps)
+
+
 def cmd_support_augment_uniform(args: argparse.Namespace) -> dict[str, Any]:
     metadata = read_json(Path(args.metadata))
     try:
@@ -1143,6 +1189,9 @@ def cmd_support_augment_uniform(args: argparse.Namespace) -> dict[str, Any]:
             args.tolerance,
             args.seed,
             Path(args.out),
+            args.target_probability,
+            Path(args.progress) if args.progress else None,
+            Path(args.parent_lineage) if args.parent_lineage else None,
         )
     except ValueError as exc:
         raise UmrissError("invalid_input", str(exc)) from exc
@@ -1154,6 +1203,89 @@ def cmd_support_augment_uniform(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def cmd_support_repair_progress(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        data = analyze_repair_progress(
+            [Path(path) for path in args.uniformity],
+            args.tolerance,
+            args.minimum_improvement,
+            args.patience,
+            args.target_probability,
+            args.minimum_batch,
+            args.maximum_batch,
+            Path(args.out),
+        )
+    except ValueError as exc:
+        raise UmrissError("invalid_input", str(exc)) from exc
+    if data["decision"] == "continue":
+        status = "needs_augmentation"
+        next_steps = [
+            "umriss support augment-uniform --support <latest_probabilities.csv> "
+            f"--metadata <metadata.json> --tag <next-round-tag> --n-add {data['recommended_n_add']} "
+            f"--progress {args.out} --out <dir>"
+        ]
+    elif data["decision"] == "converged":
+        status = "ok"
+        next_steps = ["umriss fit --support <latest_probabilities.csv> --metadata <metadata.json> --tag <tag> --out <dir>"]
+    else:
+        status = "stalled"
+        next_steps = []
+    return envelope("umriss support repair-progress", status, data, next_steps=next_steps)
+
+
+def cmd_support_repair_assess(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        data = assess_support_repair(
+            Path(args.base),
+            Path(args.candidate),
+            read_json(Path(args.metadata)),
+            args.tag,
+            Path(args.out),
+            uniform_tolerance=args.uniform_tolerance,
+            max_duplicate_fraction=args.max_duplicate_fraction,
+            min_joint_pattern_fraction=args.min_joint_pattern_fraction,
+            maximum_rmse_degradation=args.maximum_rmse_degradation,
+        )
+    except ValueError as exc:
+        raise UmrissError("invalid_input", str(exc)) from exc
+    status = "ok" if data["decision"] == "accept" else data["decision"]
+    return envelope("umriss support repair-assess", status, data)
+
+
+def cmd_support_repair_lineage(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        if args.path:
+            data = refresh_repair_lineage(Path(args.path))
+        else:
+            required = {
+                "tag": args.tag,
+                "base": args.base,
+                "design": args.design,
+                "plan": args.plan,
+                "prompts": args.prompts,
+                "out": args.out,
+            }
+            missing = [name for name, value in required.items() if not value]
+            if missing:
+                raise ValueError(
+                    "Lineage initialization requires: " + ", ".join(f"--{name}" for name in missing)
+                )
+            path = create_repair_lineage(
+                args.tag,
+                Path(args.out),
+                Path(args.base),
+                Path(args.design),
+                Path(args.plan),
+                Path(args.prompts),
+                Path(args.progress) if args.progress else None,
+                Path(args.parent_lineage) if args.parent_lineage else None,
+            )
+            data = refresh_repair_lineage(path)
+    except ValueError as exc:
+        raise UmrissError("invalid_input", str(exc)) from exc
+    return envelope("umriss support repair-lineage", "ok", data)
+
+
 def cmd_support_merge(args: argparse.Namespace) -> dict[str, Any]:
     try:
         data = merge_support_banks(Path(args.base), Path(args.additions), args.tag, Path(args.out))
@@ -1161,7 +1293,7 @@ def cmd_support_merge(args: argparse.Namespace) -> dict[str, Any]:
         raise UmrissError("invalid_input", str(exc)) from exc
     return envelope(
         "umriss support merge", "ok", data,
-        next_steps=[f"umriss support uniformity --support {data.get('probabilities', '<merged_probabilities.csv>')} --metadata <metadata.json> --out {args.out}"],
+        next_steps=[f"umriss support uniformity --support {data['probabilities_path']} --metadata <metadata.json> --out <uniformity.csv>"],
     )
 
 
@@ -1382,13 +1514,27 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     data = write_report(args.tag, Path(args.derived), Path(args.out))
     return envelope(
         "umriss report", "ok", data,
-        next_steps=["umriss report-data build --tag <tag> --out <report_data_dir>"],
+        warnings=[{
+            "code": "technical_summary_only",
+            "message": "`umriss report` writes a compatibility technical summary, not a final user-facing report.",
+        }],
+        next_steps=[
+            f"umriss report-data build --derived {args.derived} "
+            f"--out {Path(args.derived) / (args.tag + '_report_data')}"
+        ],
     )
 
 
 def cmd_report_data_build(args: argparse.Namespace) -> dict[str, Any]:
     data = build_report_data(Path(args.derived), Path(args.out))
-    return envelope("umriss report-data build", "ok", data)
+    return envelope(
+        "umriss report-data build",
+        "ok",
+        data,
+        next_steps=[
+            "Research agent: read agent_report_brief.md, author the branded narrative report from this evidence bundle, validate it, and present the final HTML."
+        ],
+    )
 
 
 def cmd_plot_validation(args: argparse.Namespace) -> dict[str, Any]:
@@ -1460,7 +1606,7 @@ def cmd_next(args: argparse.Namespace) -> dict[str, Any]:
             metadata=Path(args.metadata) if args.metadata else None,
             design=Path(args.design) if args.design else None,
             prompt_dir=prompt_dir,
-            raw_dir=Path(args.raw_dir) if args.raw_dir else prompt_dir,
+            raw_dir=Path(args.raw_dir) if args.raw_dir else None,
             bank_dir=Path(args.bank_dir) if args.bank_dir else prompt_dir,
             derived_dir=Path(args.derived_dir) if args.derived_dir else prompt_dir,
         )
@@ -1749,15 +1895,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--minimum-intended-cell-probability", type=float)
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_support_validate_blueprints)
+    p = support.add_parser("validate-repair")
+    p.add_argument("--support", required=True)
+    p.add_argument("--plan", required=True)
+    p.add_argument("--design", required=True)
+    p.add_argument("--metadata", required=True)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_support_validate_repair)
     p = support.add_parser("augment-uniform")
     p.add_argument("--support", required=True)
     p.add_argument("--metadata")
     p.add_argument("--tag", required=True)
     p.add_argument("--n-add", type=int, default=64)
     p.add_argument("--tolerance", type=float, default=0.05)
+    p.add_argument(
+        "--target-probability",
+        type=float,
+        default=0.8,
+        help="Minimum probability requested for each repair pattern's targeted option.",
+    )
     p.add_argument("--seed", type=int, default=20260625)
     p.add_argument("--out", required=True)
+    p.add_argument("--progress")
+    p.add_argument("--parent-lineage")
     p.set_defaults(func=cmd_support_augment_uniform)
+    p = support.add_parser("repair-progress")
+    p.add_argument("--uniformity", action="append", required=True)
+    p.add_argument("--tolerance", type=float, default=0.05)
+    p.add_argument("--minimum-improvement", type=float, default=0.005)
+    p.add_argument("--patience", type=int, default=2)
+    p.add_argument("--target-probability", type=float, default=0.8)
+    p.add_argument("--minimum-batch", type=int, default=8)
+    p.add_argument("--maximum-batch", type=int, default=64)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_support_repair_progress)
+    p = support.add_parser("repair-assess")
+    p.add_argument("--base", required=True)
+    p.add_argument("--candidate", required=True)
+    p.add_argument("--metadata", required=True)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--uniform-tolerance", type=float, default=0.05)
+    p.add_argument("--max-duplicate-fraction", type=float, default=0.05)
+    p.add_argument("--min-joint-pattern-fraction", type=float, default=0.75)
+    p.add_argument("--maximum-rmse-degradation", type=float, default=0.0)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_support_repair_assess)
+    p = support.add_parser("repair-lineage")
+    p.add_argument("--path")
+    p.add_argument("--tag")
+    p.add_argument("--base")
+    p.add_argument("--design")
+    p.add_argument("--plan")
+    p.add_argument("--prompts")
+    p.add_argument("--progress")
+    p.add_argument("--parent-lineage")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_support_repair_lineage)
     p = support.add_parser("merge")
     p.add_argument("--base", required=True)
     p.add_argument("--additions", required=True)
@@ -2065,7 +2259,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 # Commands whose --metadata/--design are genuinely optional advisory inputs;
 # active defaults are not injected and absence is not an error.
-_ADVISORY_COMMANDS = {"umriss next"}
+_ADVISORY_COMMANDS = {"umriss next", "umriss support repair-lineage"}
 
 # Per-command store defaults for pipeline inputs/outputs, applied when the
 # flag is omitted and --tag is set. "@dir" means the tag's store run

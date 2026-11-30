@@ -262,12 +262,33 @@ umriss support validate-blueprints --support FILE --plan FILE
   --metadata FILE --tag TAG [--minimum-match-fraction FLOAT]
   [--minimum-intended-probability FLOAT] --out DIR
 
+umriss support validate-repair --support FILE --plan FILE
+  --design RESOLVED_DESIGN.yaml --metadata FILE --tag TAG --out DIR
+
 umriss support uniformity --support FILE --metadata FILE
   [--tolerance FLOAT] [--max-duplicate-fraction FLOAT]
   [--min-joint-pattern-fraction FLOAT] --out FILE
 
 umriss support augment-uniform --support FILE --metadata FILE
-  --tag TAG [--n-add N] [--tolerance FLOAT] [--seed N] --out DIR
+  --tag TAG [--n-add N] [--tolerance FLOAT]
+  [--target-probability FLOAT] [--seed N]
+  [--progress FILE] [--parent-lineage FILE] --out DIR
+
+umriss support repair-progress --uniformity FILE [--uniformity FILE ...]
+  [--tolerance FLOAT] [--minimum-improvement FLOAT] [--patience N]
+  [--target-probability FLOAT] [--minimum-batch N] [--maximum-batch N]
+  --out FILE
+
+umriss support repair-assess --base FILE --candidate FILE --metadata FILE
+  --tag TAG [--uniform-tolerance FLOAT] [--max-duplicate-fraction FLOAT]
+  [--min-joint-pattern-fraction FLOAT] [--maximum-rmse-degradation FLOAT]
+  --out DIR
+
+umriss support repair-lineage --path REPAIR_LINEAGE.json
+
+umriss support repair-lineage --tag TAG --base FILE --design FILE
+  --plan FILE --prompts FILE [--progress FILE] [--parent-lineage FILE]
+  --out DIR
 
 umriss support augment-targets --support FILE --targets TARGETS.json
   --metadata FILE --tag TAG [--n-add N] [--seed N] --out DIR
@@ -297,6 +318,18 @@ umriss twins export-edsl --points FILE [--points FILE ...]
 Parsing never repairs invalid responses silently. Fitting and design selection
 remain separate: held-out performance may compare declared designs, but any
 search over designs must be reported.
+
+Pass `repair-progress` uniformity artifacts in chronological order. It writes
+a JSON decision and CSV trajectory, recommends a deficit-based bounded batch
+while progress remains adequate, and returns `stop_stalled` after the declared
+patience of consecutive rounds below the minimum improvement.
+
+Uniform augmentation creates a repair-lineage manifest before inference. It
+declares the parent bank, optional progress decision and parent lineage, and
+the stable paths for every downstream artifact. `repair-lineage` refreshes
+that manifest with execution attempts, retry attribution, expected call totals,
+registrations, and the final assessment. `umriss next` prefers this contract to
+directory discovery and requires finalization before completing a repair run.
 
 Support generation returns a second-person synthesis plus one explicit
 `persona_details` statement per battery item. Parsing requires complete detail
@@ -363,8 +396,8 @@ Every registered command (options and defaults live in `umriss <command> --help`
 | `umriss project show` |  |
 | `umriss project use` |  |
 | `umriss question add` |  |
-| `umriss report` |  |
-| `umriss report-data build` |  |
+| `umriss report` | Write a compatibility technical summary; this is not the final user-facing report. |
+| `umriss report-data build` | Build a hashed evidence bundle, claim boundaries, plot inventory, and agent briefing for research-agent-authored reporting. |
 | `umriss status` |  |
 | `umriss support audit-results` |  |
 | `umriss support augment-uniform` |  |
@@ -377,9 +410,13 @@ Every registered command (options and defaults live in `umriss <command> --help`
 | `umriss support merge` |  |
 | `umriss support parse` |  |
 | `umriss support parse-extension` | Strictly merge newly measured item probabilities and write direct joint features. |
+| `umriss support repair-progress` | Record uniformity progress across repair rounds, estimate the next batch size from remaining deficits, and stop after sustained insufficient improvement. |
+| `umriss support repair-assess` | Re-evaluate a base and repaired bank under identical settings, quantify predictive and geometric changes, and emit an accept, continue-experimentally, or stop decision. |
+| `umriss support repair-lineage` | Refresh a declared repair chain with attempts, retries, cumulative expected calls, registrations, and its final decision. |
 | `umriss support register-results` |  |
 | `umriss support uniformity` |  |
 | `umriss support validate-blueprints` | Compare generated response probabilities with complete intended blueprints and emit accepted support plus retry-only job IDs. |
+| `umriss support validate-repair` | Enforce the per-item target probabilities declared by a resolved uniform-repair design before merging, and emit accepted support plus retry-only job IDs. |
 | `umriss targets audit` | Validate target probabilities, provenance, and joint/marginal consistency. |
 | `umriss targets feasibility` | Diagnose whether accepted marginal targets lie in the support bank's convex hull and write a witness fit. |
 | `umriss targets fit` | Fit generalized marginal and joint constraints with per-target diagnostics. |

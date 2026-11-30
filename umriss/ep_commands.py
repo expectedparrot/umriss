@@ -145,11 +145,14 @@ def export_support_jobs(
             "owner": "external_ep",
             "mode": "unspecified",
             "cost_estimate": {
-                "available": True,
+                "available": False,
                 "basis": "call_counts",
+                "call_count_available": True,
                 "expected_model_calls": len(rows) * len(model_specs),
                 "scenarios": len(rows),
                 "models": len(model_specs),
+                "estimated_cost_usd": None,
+                "unavailable_reason": "provider_pricing_and_realized_token_usage_required",
                 "pricing_note": (
                     "Dollar cost depends on provider pricing; inspect the package "
                     "with `ep inspect` before authorizing `ep run`."

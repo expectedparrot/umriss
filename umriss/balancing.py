@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,110 @@ import pandas as pd
 
 from .calibration import load_support_matrix
 from .metadata import item_option_labels
+from .repair_lineage import create_repair_lineage
 from .support_designs import write_support_outputs
+
+
+def analyze_repair_progress(
+    uniformity_paths: list[Path],
+    tolerance: float,
+    minimum_improvement: float,
+    patience: int,
+    target_probability: float,
+    minimum_batch: int,
+    maximum_batch: int,
+    out_path: Path,
+) -> dict[str, Any]:
+    if not uniformity_paths:
+        raise ValueError("At least one --uniformity artifact is required.")
+    if minimum_improvement < 0:
+        raise ValueError("minimum-improvement cannot be negative.")
+    if patience < 1:
+        raise ValueError("patience must be at least 1.")
+    if not 0 < target_probability < 1:
+        raise ValueError("target-probability must be strictly between 0 and 1.")
+    if minimum_batch < 1 or maximum_batch < minimum_batch:
+        raise ValueError("Batch bounds must satisfy 1 <= minimum-batch <= maximum-batch.")
+
+    trajectory = []
+    frames = []
+    previous: float | None = None
+    for round_index, path in enumerate(uniformity_paths):
+        frame = pd.read_csv(path)
+        required = {"item", "n_support", "equal_weight_marginal", "max_absolute_deviation"}
+        missing = required - set(frame)
+        if missing:
+            raise ValueError(f"Uniformity artifact {path} is missing columns: {', '.join(sorted(missing))}.")
+        worst = float(frame["max_absolute_deviation"].max())
+        improvement = None if previous is None else previous - worst
+        pass_column = "preflight_passes" if "preflight_passes" in frame else "passes"
+        artifact_passes = (
+            bool(frame[pass_column].astype(bool).all())
+            if pass_column in frame
+            else bool(worst <= tolerance + 1e-12)
+        )
+        trajectory.append(
+            {
+                "round": round_index,
+                "path": str(path),
+                "n_support": int(frame["n_support"].max()),
+                "max_absolute_deviation": worst,
+                "improvement_from_prior_round": improvement,
+                "passes": artifact_passes,
+            }
+        )
+        frames.append(frame)
+        previous = worst
+
+    latest = trajectory[-1]
+    recent = [row["improvement_from_prior_round"] for row in trajectory[-patience:]]
+    stalled = len(trajectory) > patience and all(
+        improvement is not None and improvement < minimum_improvement for improvement in recent
+    )
+    if latest["passes"]:
+        decision = "converged"
+        recommended_batch = 0
+    elif stalled:
+        decision = "stop_stalled"
+        recommended_batch = 0
+    else:
+        latest_frame = frames[-1]
+        required_by_item = []
+        for _, row in latest_frame.iterrows():
+            marginal = np.asarray(json.loads(row["equal_weight_marginal"]), dtype=float)
+            lower = 1.0 / len(marginal) - tolerance
+            denominator = target_probability - lower
+            if denominator <= 0:
+                raise ValueError(
+                    "target-probability is too low to move deficient cells inside the requested tolerance."
+                )
+            counts = [
+                max(0, math.ceil(latest["n_support"] * (lower - probability) / denominator))
+                for probability in marginal
+            ]
+            required_by_item.append(sum(counts))
+        estimate = max(required_by_item, default=minimum_batch)
+        recommended_batch = max(minimum_batch, min(maximum_batch, estimate))
+        decision = "continue"
+
+    trajectory_path = out_path.with_suffix(".csv")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(trajectory).to_csv(trajectory_path, index=False)
+    result = {
+        "decision": decision,
+        "rounds": len(trajectory),
+        "latest_n_support": latest["n_support"],
+        "latest_max_absolute_deviation": latest["max_absolute_deviation"],
+        "tolerance": tolerance,
+        "minimum_improvement": minimum_improvement,
+        "patience": patience,
+        "target_probability": target_probability,
+        "recommended_n_add": recommended_batch,
+        "trajectory_path": str(trajectory_path),
+        "uniformity_paths": [str(path) for path in uniformity_paths],
+    }
+    out_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    return {**result, "path": str(out_path)}
 
 
 def diversity_metrics(support_path: Path, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -116,9 +220,11 @@ def _adaptive_prompt(
     pattern: dict[str, str],
     support_id: int,
     minimum_probability: float,
+    target_probabilities: dict[str, float],
 ) -> str:
     tendencies = "\n".join(
-        f'- {item}: lean toward "{option}" for {metadata["items"][item]["item_text"]}'
+        f'- {item}: assign at least {target_probabilities[item]:g} probability to "{option}" '
+        f'for {metadata["items"][item]["item_text"]}'
         for item, option in pattern.items()
     )
     items = "\n".join(
@@ -149,8 +255,8 @@ using the exact item keys shown in the schema. Each sentence must state the subs
 item's target tendency. The complete persona will be assembled from the synthesis and every detail, so its length should
 grow with the battery. Do not invent demographic characteristics or include instructions about answering.
 
-Then provide subjective response probabilities for every item. Put more probability on each targeted option than on the
-alternatives, while preserving genuine uncertainty. Each vector must follow the displayed option order, contain
+Then provide subjective response probabilities for every item. Meet every targeted-option minimum stated above while
+preserving genuine uncertainty. Each vector must follow the displayed option order, contain
 nonnegative numbers, sum to 1, and assign at least {minimum_probability:g} to every option.
 
 Items and response options:
@@ -176,9 +282,14 @@ def build_uniform_augmentation(
     tolerance: float,
     seed: int,
     out_dir: Path,
+    target_probability: float = 0.8,
+    progress_path: Path | None = None,
+    parent_lineage_path: Path | None = None,
 ) -> dict[str, Any]:
     if n_add < 1:
         raise ValueError("n-add must be at least 1.")
+    if not 0 < target_probability < 1:
+        raise ValueError("target-probability must be strictly between 0 and 1.")
     support, mats = load_support_matrix(support_path)
     diagnosis, passes = uniformity_rows(support_path, metadata, tolerance)
     diagnostic_path = out_dir / f"{tag}_pre_augmentation_uniformity.csv"
@@ -207,6 +318,10 @@ def build_uniform_augmentation(
         requested_shares[item] = shares.tolist()
 
     minimum = 0.01
+    target_probabilities = {
+        item: min(target_probability, 1.0 - (len(item_option_labels(metadata, item)) - 1) * minimum)
+        for item in metadata["items"]
+    }
     rows = []
     start = int(pd.to_numeric(support["support_id"], errors="coerce").max()) + 1
     for offset in range(n_add):
@@ -225,7 +340,9 @@ def build_uniform_augmentation(
                 "reason": "repair measured equal-weight marginal deficits",
                 "pattern": pattern,
                 "coherence": "explicit",
-                "prompt": _adaptive_prompt(metadata, pattern, support_id, minimum),
+                "prompt": _adaptive_prompt(
+                    metadata, pattern, support_id, minimum, target_probabilities
+                ),
             }
         )
     design = {
@@ -237,15 +354,33 @@ def build_uniform_augmentation(
         "base_n": n_existing,
         "uniform_tolerance": tolerance,
         "requested_target_shares": requested_shares,
-        "probabilities": {"minimum_probability": minimum, "require_sum": 1},
+        "probabilities": {
+            "minimum_probability": minimum,
+            "requested_target_probability": target_probability,
+            "effective_target_probability_by_item": target_probabilities,
+            "require_sum": 1,
+        },
     }
     paths = write_support_outputs(rows, metadata, tag, out_dir, design)
+    lineage_path = create_repair_lineage(
+        tag,
+        out_dir,
+        support_path,
+        Path(paths["resolved_design_path"]),
+        Path(paths["support_plan_path"]),
+        Path(paths["prompts_path"]),
+        progress_path,
+        parent_lineage_path,
+    )
     return {
         **paths,
         "already_balanced": False,
         "rows": n_add,
         "base_n": n_existing,
+        "requested_target_probability": target_probability,
+        "effective_target_probability_by_item": target_probabilities,
         "uniformity_path": str(diagnostic_path),
+        "repair_lineage_path": str(lineage_path),
     }
 
 

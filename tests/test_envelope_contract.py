@@ -108,6 +108,29 @@ def test_next_tag_discovers_run_directory(tmp_path: Path) -> None:
     assert data["stage"] == "export-jobs"
 
 
+def test_next_resolves_manifest_paths_from_another_working_directory(tmp_path: Path) -> None:
+    paper = tmp_path / "paper"
+    run = paper / "artifacts" / "run"
+    run.mkdir(parents=True)
+    manifest = {
+        "tag": "demo",
+        "prompts": "artifacts/run/demo_prompts.jsonl",
+        "jobs": "artifacts/run/demo.jobs.ep",
+        "results": "artifacts/run/demo.results.ep",
+    }
+    (run / "demo_manifest.json").write_text(json.dumps(manifest))
+    (run / "demo_prompts.jsonl").write_text("{}\n")
+    (run / "demo.jobs.ep").mkdir()
+
+    completed = run_umriss("next", "--tag", "demo", "--prompt-dir", str(run), cwd=tmp_path)
+    assert completed.returncode == 0, completed.stdout
+    data = json.loads(completed.stdout)["data"]
+    assert data["stage"] == "run-externally"
+    assert data["artifacts"]["jobs"] == str(run / "demo.jobs.ep")
+    assert data["artifacts"]["results"] == str(run / "demo.results.ep")
+    assert f"--output {run / 'demo.results.ep'}" in data["recommendation"]
+
+
 def test_ambiguous_tag_manifests_fail_closed(tmp_path: Path) -> None:
     for name in ("a", "b"):
         d = tmp_path / name
@@ -624,9 +647,12 @@ def test_export_manifest_reports_cost_basis(tmp_path: Path) -> None:
                              "--model", "test", "--limit", "1"]) == 0
         manifest = json.loads((tmp_path / "prompts" / "mini_manifest.json").read_text())
         estimate = manifest["execution"]["cost_estimate"]
-        assert estimate["available"] is True
+        assert estimate["available"] is False
         assert estimate["basis"] == "call_counts"
+        assert estimate["call_count_available"] is True
         assert estimate["expected_model_calls"] == estimate["scenarios"] * estimate["models"]
+        assert estimate["estimated_cost_usd"] is None
+        assert estimate["unavailable_reason"] == "provider_pricing_and_realized_token_usage_required"
         assert "pricing_note" in estimate
     finally:
         os.chdir(cwd)
