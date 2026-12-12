@@ -11,6 +11,14 @@ Expected parser and validation failures use exit status 1. Unexpected internal
 failures use exit status 2 and remain JSON-enveloped. The `command` field names
 the canonical command that failed.
 
+## Skill discovery
+
+These read-only commands work offline before workspace initialization.
+
+- `umriss skills list` returns `data.skills` with names, descriptions and executable `show_command` strings.
+- `umriss skills search QUERY... [--limit N] [--snippets]` returns `data.query` and ranked `data.results`. Exact names rank first, followed by term coverage with preference for names and descriptions. The limit defaults to 10 and accepts 1 through 50. Snippets include the relative path, one-based line number and text. No matches yields an empty list.
+- `umriss skills show NAME` returns the complete bundled Markdown in `data.content`. Unknown names return `not_found`.
+
 ## Battery metadata
 
 Battery metadata must declare `schema_version: 1`.
@@ -365,6 +373,9 @@ Every registered command (options and defaults live in `umriss <command> --help`
 | `umriss question add` |  |
 | `umriss report` |  |
 | `umriss report-data build` |  |
+| `umriss skills list` | List bundled skills. |
+| `umriss skills search` | Find guidance by task. |
+| `umriss skills show` | Read a bundled skill. |
 | `umriss status` |  |
 | `umriss support audit-results` |  |
 | `umriss support augment-uniform` |  |

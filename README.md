@@ -2,6 +2,19 @@
 
 Run `umriss guide` for the workflow. Use `umriss next --tag TAG --metadata METADATA.json` to get the next step for a specific battery.
 
+## Find a skill by task
+
+```bash
+umriss skills list
+umriss skills search "I have aggregate survey percentages" --snippets
+umriss skills search "my fitted weights are too concentrated" --limit 1
+umriss skills show diagnostics
+```
+
+Search runs locally over bundled Markdown. Follow a result’s `show_command` to
+read the full instructions in `data.content`. Use `umriss guide` for the workflow
+and `umriss next` to check the current run.
+
 ## Copy and paste into a coding agent
 
 ```text
@@ -20,6 +33,7 @@ Verify that `umriss` and `ep` resolve inside the directory reported by
 
 umriss --help
 ep --help
+umriss skills search "published survey marginals" --snippets
 umriss guide
 
 Treat the CLI as the workflow source of truth. After each stage, run:

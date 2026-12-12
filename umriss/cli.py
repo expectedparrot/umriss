@@ -42,6 +42,7 @@ from .parsing import audit_result_attempts, parse_support, register_results
 from .plotting import plot_validation
 from .priors import build_joint_prior_prompts, consensus_targets, parse_model_priors
 from .provenance import build_provenance, guard_manifest, path_sha256
+from .skills import list_skills, search_skills, show_skill
 from .state import (
     ROOT,
     active_project_id,
@@ -129,6 +130,7 @@ class EnvelopeArgumentParser(argparse.ArgumentParser):
 
 
 _GROUP_COMMANDS = {
+    "skills",
     "project",
     "battery",
     "question",
@@ -1402,6 +1404,17 @@ def cmd_plot_validation(args: argparse.Namespace) -> dict[str, Any]:
     return envelope("umriss plot validation", "ok", data)
 
 
+def cmd_skills(args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "search":
+        query = " ".join(args.terms).strip()
+        data = {"query": query, "results": search_skills(query, args.limit, args.snippets)}
+    elif args.action == "show":
+        data = show_skill(args.name)
+    else:
+        data = {"skills": list_skills()}
+    return envelope(f"umriss skills {args.action}", "ok", data)
+
+
 def cmd_guide(args: argparse.Namespace) -> dict[str, Any]:
     topic = args.topic_flag or args.topic or "workflow"
     return envelope("umriss guide", "ok", guide(topic))
@@ -1508,6 +1521,7 @@ def cmd_capabilities(args: argparse.Namespace) -> dict[str, Any]:
                 "external via `ep run` and requires user approval. umriss never executes "
                 "packaged model calls."
             ),
+            "skill_commands": ["umriss skills list", "umriss skills search <query>", "umriss skills show <name>"],
             "workflow_commands": ["umriss guide", "umriss next", "umriss next --tag <tag>"],
             "provenance": (
                 "Exports write hash-fingerprinted manifests with an output_conflict guard; "
@@ -2046,6 +2060,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-personas", type=int, default=30)
     p.set_defaults(func=cmd_plot_validation)
 
+    p = sub.add_parser("skills", help="Find and read bundled workflow skills.")
+    skills = p.add_subparsers(dest="action", required=True)
+    skills.add_parser("list", help="List available skills.").set_defaults(func=cmd_skills)
+    search = skills.add_parser("search", help="Rank skills by task or keyword.")
+    search.add_argument("terms", nargs="+", metavar="QUERY")
+    search.add_argument("--limit", type=int, default=10, help="Maximum results (1-50, default 10).")
+    search.add_argument("--snippets", action="store_true", help="Include matching lines and source locations.")
+    search.set_defaults(func=cmd_skills)
+    show = skills.add_parser("show", help="Read a complete SKILL.md.")
+    show.add_argument("name")
+    show.set_defaults(func=cmd_skills)
     p = sub.add_parser("guide")
     guide_topics = ["workflow", "designs", "ep-boundary", "migrating-scripts", "diagnostics", "synthetic-targets"]
     p.add_argument("topic", nargs="?", choices=guide_topics)

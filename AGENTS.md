@@ -7,6 +7,10 @@ umriss guide
 umriss next --tag <tag> --metadata <metadata.json>
 ```
 
+For task-specific guidance, use `umriss skills search "<task>" --snippets`
+and follow the relevant result’s `show_command`. Use `umriss skills list`
+to browse the bundled skills.
+
 If `umriss` is not on `PATH` in this checkout, use
 `./.venv/bin/umriss`. Do not substitute an older global installation.
 
