@@ -19,6 +19,16 @@ These read-only commands work offline before workspace initialization.
 - `umriss skills search QUERY... [--limit N] [--snippets]` returns `data.query` and ranked `data.results`. Exact names rank first, followed by term coverage with preference for names and descriptions. The limit defaults to 10 and accepts 1 through 50. Snippets include the relative path, one-based line number and text. No matches yields an empty list.
 - `umriss skills show NAME` returns the complete bundled Markdown in `data.content`. Unknown names return `not_found`.
 
+## Prompt duplicates
+
+`umriss support build` and `umriss support inspect --prompts FILE` report
+`data.duplicate_prompts` as the number of rows beyond the first occurrence of
+each identical prompt body. Comparison ignores surrounding whitespace and the
+leading `Support point identifier` line when it matches the row's job or support
+ID. Content changes such as a different response intensity remain distinct.
+The check preserves prompt text, IDs and row order. Reusing an older build
+recounts the saved rows without rewriting the original manifest.
+
 ## Battery metadata
 
 Battery metadata must declare `schema_version: 1`.

@@ -897,6 +897,19 @@ def _write_prompt_html(rows: list[dict[str, Any]], path: Path, tag: str) -> None
     )
 
 
+def count_duplicate_prompts(rows: list[dict[str, Any]]) -> int:
+    """Count repeated bodies without changing prompts or collapsing distinct jobs."""
+    bodies = set()
+    for row in rows:
+        prompt = row["prompt"].strip()
+        header, newline, body = prompt.partition("\n")
+        identifiers = {f"Support point identifier: {row[k]}" for k in ("job_id", "support_id") if k in row}
+        if newline and header.rstrip() in identifiers:
+            prompt = body.strip()
+        bodies.add(prompt)
+    return len(rows) - len(bodies)
+
+
 def write_support_outputs(
     rows: list[dict[str, Any]], metadata: dict[str, Any], tag: str, out_dir: Path, design: dict[str, Any]
 ) -> dict[str, Any]:
@@ -933,7 +946,6 @@ def write_support_outputs(
         writer.writeheader()
         writer.writerows(coverage)
     _write_prompt_html(rows, html_path, tag)
-    duplicate_prompts = len(rows) - len({row["prompt"] for row in rows})
     return {
         "resolved_design_path": str(resolved_path),
         "support_plan_path": str(plan_path),
@@ -943,5 +955,5 @@ def write_support_outputs(
         "coverage_complete": all(row["covered"] for row in coverage),
         "omitted_coverage_cells": sum(not row["covered"] for row in coverage),
         "anchors": sum(row["design_type"] == "pattern_anchor" for row in rows),
-        "duplicate_prompts": duplicate_prompts,
+        "duplicate_prompts": count_duplicate_prompts(rows),
     }

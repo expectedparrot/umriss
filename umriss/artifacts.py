@@ -10,6 +10,7 @@ from .calibration import load_support_matrix
 from .errors import UmrissError
 from .jsonlio import read_jsonl
 from .metadata import item_option_codes, item_option_labels
+from .support_designs import count_duplicate_prompts
 
 
 def _read_table(path: Path) -> pd.DataFrame:
@@ -25,6 +26,8 @@ def inspect_prompts(path: Path) -> dict[str, Any]:
     df = pd.DataFrame(rows)
     data: dict[str, Any] = {"path": str(path), "kind": "prompts", "rows": len(rows), "columns": list(df.columns)}
     if not df.empty:
+        if all(isinstance(row.get("prompt"), str) for row in rows):
+            data["duplicate_prompts"] = count_duplicate_prompts(rows)
         if "variant" in df.columns:
             data["variants"] = df["variant"].fillna("").value_counts().to_dict()
         if "support_id" in df.columns:

@@ -26,7 +26,7 @@ from .ep_commands import export_support_jobs
 from .errors import UmrissError
 from .evaluation import run_marginal_validation
 from .extensions import build_item_extension_prompts, parse_item_extension
-from .jsonlio import read_json, write_json
+from .jsonlio import read_json, read_jsonl, write_json
 from .metadata import (
     add_marginal,
     add_question,
@@ -62,6 +62,7 @@ from .state import (
 from .state import battery_dir as state_battery_dir
 from .support_designs import (
     compile_support_plan,
+    count_duplicate_prompts,
     geometry_repair_blueprint_design,
     load_design_config,
     preset_design,
@@ -544,11 +545,10 @@ def cmd_support_build(args: argparse.Namespace) -> dict[str, Any]:
     )
     existing = guard_manifest(manifest_path, provenance, outputs=output_paths, force=args.force)
     if existing is not None:
-        return envelope(
-            "umriss support build",
-            "ok",
-            {**existing["data"], "reused": True},
-        )
+        # Older manifests counted per-job identifiers as content. Preserve the original manifest.
+        data = {**existing["data"], "reused": True}
+        data["duplicate_prompts"] = count_duplicate_prompts(read_jsonl(out_dir / f"{tag}_prompts.jsonl"))
+        return envelope("umriss support build", "ok", data)
     paths = write_support_outputs(rows, metadata, tag, out_dir, resolved)
     data = {
         **paths,
