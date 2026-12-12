@@ -168,6 +168,24 @@ uv run pytest -q
 uv run ruff check umriss tests
 ```
 
+## Get an Expected Parrot API key
+
+You can prepare and review prompts locally without a key. When you need
+Expected Parrot access, run `ep auth status` from your study directory.
+If a key is already configured, skip login and run `ep check` to verify access.
+
+For first-time setup, make sure Git ignores `.env` in your project.
+`git check-ignore .env` should print `.env`. Then run this in the same directory
+and sign in through your browser.
+
+```bash
+ep auth login
+```
+
+After sign-in, EDSL creates or updates `.env` in the current directory and
+saves the key as `EXPECTED_PARROT_API_KEY`. Run `ep check` to verify the
+connection. Never paste the key into chat or commit the file.
+
 ## Start a run
 
 Inspect the battery, then ask umriss for the next valid action:
