@@ -18,6 +18,7 @@ dist/
 
 # Local umriss state and secrets
 .umriss/
+/edsl_logs/
 .env
 .env.*
 

@@ -2,44 +2,44 @@
   "data": {
     "anchors": 2,
     "coverage_complete": true,
-    "coverage_path": "teen_social_coverage.csv",
+    "coverage_path": "examples/teen_social_2026/initial_run/teen_social_coverage.csv",
     "design": null,
     "duplicate_prompts": 0,
-    "manifest_path": "teen_social_build_manifest.json",
+    "manifest_path": "examples/teen_social_2026/initial_run/teen_social_build_manifest.json",
     "metadata_source": {
       "kind": "file",
       "path": "examples/teen_social_2026/teen_social_college.json"
     },
     "omitted_coverage_cells": 0,
     "preset": "pattern-coverage",
-    "prompts_html_path": "teen_social_prompts.html",
-    "prompts_path": "teen_social_prompts.jsonl",
-    "resolved_design_path": "teen_social_resolved_design.yaml",
+    "prompts_html_path": "examples/teen_social_2026/initial_run/teen_social_prompts.html",
+    "prompts_path": "examples/teen_social_2026/initial_run/teen_social_prompts.jsonl",
+    "resolved_design_path": "examples/teen_social_2026/initial_run/teen_social_resolved_design.yaml",
     "reused": false,
     "rows": 5,
-    "support_plan_path": "teen_social_support_plan.csv",
+    "support_plan_path": "examples/teen_social_2026/initial_run/teen_social_support_plan.csv",
     "tag": "teen_social"
   },
   "kind": "umriss_support_build",
   "outputs": {
     "teen_social_coverage.csv": {
-      "path": "teen_social_coverage.csv",
+      "path": "examples/teen_social_2026/initial_run/teen_social_coverage.csv",
       "sha256": "3fc8e8a4a7259bdd1307150f0ff180adc53cea040a5ed1292c1fea5210b0169a"
     },
     "teen_social_prompts.html": {
-      "path": "teen_social_prompts.html",
+      "path": "examples/teen_social_2026/initial_run/teen_social_prompts.html",
       "sha256": "b2f042ed5560a4b4743f1f752eec839242c3602162f31ab0d08886904fc34d0d"
     },
     "teen_social_prompts.jsonl": {
-      "path": "teen_social_prompts.jsonl",
+      "path": "examples/teen_social_2026/initial_run/teen_social_prompts.jsonl",
       "sha256": "16e15dfacdcb172a376a657dfb70e91da7127231be605051fe781e3c2234fa2d"
     },
     "teen_social_resolved_design.yaml": {
-      "path": "teen_social_resolved_design.yaml",
+      "path": "examples/teen_social_2026/initial_run/teen_social_resolved_design.yaml",
       "sha256": "1062ad9006b356fff3fe8ef276b3dad071f01e5f71c6d92f7012ff21b6e18de4"
     },
     "teen_social_support_plan.csv": {
-      "path": "teen_social_support_plan.csv",
+      "path": "examples/teen_social_2026/initial_run/teen_social_support_plan.csv",
       "sha256": "d27f4f49859b5e93ccef75aa96fc5b04a35b2c4563d3d734c4ac9aed41440207"
     }
   },

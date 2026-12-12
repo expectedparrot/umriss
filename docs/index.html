@@ -707,7 +707,7 @@ umriss prior consensus \
   --tag girls_college_consensus --out prior_probe</code></pre>
   <p>The target artifact records every accepted and rejected vector, model and service identity, dispersion statistic, population slice, aggregation rule, and confidence weight. Observed targets are converted separately with <code>umriss targets from-metadata</code> and combined with <code>umriss targets merge</code>; synthetic priors never become an unlabeled <code>truth</code> vector.</p>
   <pre><code>umriss support extend-items \
-  --points teen_social_points.csv \
+  --points examples/teen_social_2026/initial_run/teen_social_points.csv \
   --metadata examples/teen_social_2026/teen_social_candidate_moments.json \
   --item posting_frequency --item sleep_interference --item social_comparison \
   --joint posting_frequency:social_comparison \
