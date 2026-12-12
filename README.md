@@ -1,6 +1,130 @@
-# umriss
+# Umriss
 
-Run `umriss guide` for the workflow. Use `umriss next --tag TAG --metadata METADATA.json` to get the next step for a specific battery.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+[![EDSL](https://img.shields.io/badge/built%20on-EDSL-brightgreen.svg)](https://github.com/expectedparrot/edsl)
+
+Umriss builds synthetic populations from published survey percentages. Give
+your coding agent the questions and response shares. It can prepare candidate
+profiles, fit their weights to the published totals, and test predictions on
+questions you hold out.
+
+## Use Umriss with your coding agent
+
+Choose your agent below. Click **Copy** in the upper-right corner of the
+code block, then paste the prompt into your agent’s chat with your project open.
+
+<details>
+<summary><img src="docs/assets/harness-icons/codex.svg" width="22" height="22" alt=""> <strong>Codex</strong></summary>
+
+```text
+Set up Umriss for Codex in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><img src="docs/assets/harness-icons/claude-code.svg" width="22" height="22" alt=""> <strong>Claude Code</strong></summary>
+
+```text
+Set up Umriss for Claude Code in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><img src="docs/assets/harness-icons/pi.svg" width="22" height="22" alt=""> <strong>Pi</strong></summary>
+
+```text
+Set up Umriss for Pi in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><img src="docs/assets/harness-icons/cursor.svg" width="22" height="22" alt=""> <strong>Cursor</strong></summary>
+
+```text
+Set up Umriss for Cursor in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><img src="docs/assets/harness-icons/githubcopilot.svg" width="22" height="22" alt=""> <strong>GitHub Copilot CLI</strong></summary>
+
+```text
+Set up Umriss for GitHub Copilot CLI in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><img src="docs/assets/harness-icons/opencode.svg" width="22" height="22" alt=""> <strong>OpenCode</strong></summary>
+
+```text
+Set up Umriss for OpenCode in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+<details>
+<summary><strong>Other coding agents</strong></summary>
+
+```text
+Set up Umriss for my coding agent in this project.
+Run `umriss skills show umriss-harness` and follow the guidance in data.content.
+If the command or skill is missing, use the Install section at
+https://github.com/expectedparrot/umriss#install and try again.
+```
+
+</details>
+
+### Try your first study
+
+Once setup is complete, describe your study in plain language or copy this
+example into the same chat. It stops before any survey model calls.
+
+```text
+Use Umriss to prepare a study of city travel. Residents were asked “Did you
+travel this way last week?” separately for bus, bicycle and walking. The Yes
+shares were 60%, 35% and 75%, respectively. Everyone else answered No for
+that mode. People could use several modes.
+
+Prepare 12 distinct candidate-profile prompts. Show me two examples, check
+that both answers are covered for every mode, and explain what we can’t
+learn from these percentages alone. Save the files and stop before exporting
+jobs or calling a survey model.
+```
+
+For a follow-up, ask “Are all 12 prompts still different if you remove their
+identifiers?” You can review the generated HTML and request changes before
+approving any inference.
+
+The [worked browser tutorial](https://expectedparrot.github.io/umriss/) follows
+a real five-item Pew Research Center example from aggregate targets through
+support construction, uniformity diagnostics, leave-one-out validation,
+weighting, EDSL `AgentList` export, and downstream probabilistic surveys.
+
+![Umriss artwork: a population of distinct parrots inside brackets](docs/assets/umriss-art.png)
 
 ## Find a skill by task
 
@@ -15,63 +139,6 @@ Search runs locally over bundled Markdown. Follow a result’s `show_command` to
 read the full instructions in `data.content`. Use `umriss guide` for the workflow
 and `umriss next` to check the current run.
 
-## Copy and paste into a coding agent
-
-```text
-Set up umriss and help me build an auditable digital-twin population from
-reported survey marginals in this repository.
-
-Install the current umriss main branch and its temporarily required EDSL
-probabilistic-response branch:
-
-uv tool install --upgrade --force \
-  --with-executables-from "edsl @ git+https://github.com/expectedparrot/edsl.git@feature/probabilistic-response-contract" \
-  "umriss @ git+https://github.com/expectedparrot/umriss.git@main"
-
-Verify that `umriss` and `ep` resolve inside the directory reported by
-`uv tool dir --bin`. Do not use an older executable. Then run:
-
-umriss --help
-ep --help
-umriss skills search "published survey marginals" --snippets
-umriss guide
-
-Treat the CLI as the workflow source of truth. After each stage, run:
-
-umriss next --tag <tag> --metadata <metadata.json>
-
-Follow the returned recommendation. Umriss prepares `.jobs.ep` objects but
-does not execute model calls. Before external or paid inference, show me the
-jobs, model, call count, and returned EDSL command and wait for my approval.
-After execution, register the result with `umriss support register-results`.
-
-Never display or commit API keys. Preserve generated prompts, jobs, result
-registrations, support banks, fit diagnostics, validation outputs, and reports
-as the run's audit trail. Continue until the workflow is complete or my input
-or approval is required.
-```
-
-![Umriss artwork: a population of distinct parrots inside brackets](docs/assets/umriss-art.png)
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
-[![EDSL](https://img.shields.io/badge/built%20on-EDSL-brightgreen.svg)](https://github.com/expectedparrot/edsl)
-
-`umriss` is an agent-facing Python CLI for constructing auditable synthetic
-populations from reported survey marginals. It creates a broad bank of
-synthetic response profiles, measures each profile's item-level response
-probabilities, and estimates nonnegative mixture weights whose implied
-marginals approximate the reported targets.
-
-The result is a calibrated synthetic population, not a reconstruction of the
-original respondents. Support design, model elicitation, and regularization are
-consequential assumptions and remain visible in the run's audit trail.
-
-The [worked browser tutorial](https://expectedparrot.github.io/umriss/) follows
-a real five-item Pew Research Center example from aggregate targets through
-support construction, uniformity diagnostics, leave-one-out validation,
-weighting, EDSL `AgentList` export, and downstream probabilistic surveys.
-
 ## Install
 
 Until EDSL's probabilistic-response contract is merged into its main branch,
@@ -83,11 +150,13 @@ uv tool install --upgrade --force \
   "umriss @ git+https://github.com/expectedparrot/umriss.git@main"
 ```
 
-Verify the executables and inspect the authoritative workflow:
+Check that both executables resolve in the directory printed by `uv tool dir --bin`.
+In a source checkout, use `./.venv/bin/umriss` for the local version.
 
 ```bash
 command -v umriss
 command -v ep
+umriss skills show umriss-harness
 umriss guide
 ```
 
@@ -157,6 +226,7 @@ recovered respondents.
 | `umriss prior` | Elicit and strictly parse multi-model marginal or joint priors |
 | `umriss targets` | Audit, merge, and fit observed or model-synthetic moments |
 | `umriss plot` and `umriss report` | Produce figures and inspectable run reports |
+| `umriss skills` | Find and read guidance for a specific research task |
 | `umriss guide` and `umriss next` | Explain the lifecycle and return the next state-aware action |
 
 Use `<command> --help` for exact arguments, choices, and defaults. Do not rely
@@ -187,6 +257,8 @@ individual model prompt.
 
 - [Worked tutorial](https://expectedparrot.github.io/umriss/)
 - [Local tutorial source](docs/index.html)
+- [Coding agent orientation](umriss/skills/umriss-harness/SKILL.md)
+- [Evaluate Pi with Harbor](evals/harbor/README.md)
 - [Agent operating contract](AGENTS.md)
 - [CLI specification](CLI_SPEC.md)
 - [MIT license](LICENSE)

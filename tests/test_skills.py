@@ -14,6 +14,7 @@ from umriss.skills import list_skills, search_skills, show_skill
     ("incomplete_results", "edsl-execution"),
     ("history_key", "respondent-twins"),
     ("CALIBRATION", "calibration"),
+    ("coding agent setup", "umriss-harness"),
 ])
 def test_task_discovery(query, expected):
     result, = search_skills(query, limit=1, snippets=True)
